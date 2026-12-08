@@ -4,6 +4,7 @@ import { drainOnce } from './relay.js';
 import { deliverOutboxEvent } from './consumer.js';
 import { deliverWebhooks } from './webhooks.js';
 import { createEmailTransport } from './email.js';
+import { produceReminders } from './reminders.js';
 
 /**
  * @assetnest/worker — outbox relay + async delivery consumer.
@@ -107,12 +108,36 @@ const poll = setInterval(async () => {
   }
 }, 1_000);
 
+// Reminder producer: one deduped scan per minute (warranty expiry +
+// maintenance due/overdue → outbox email/webhooks + per-member inbox alerts).
+let producingReminders = false;
+const reminders = config.REMINDERS_ENABLED
+  ? setInterval(async () => {
+      if (stopping || producingReminders) return;
+      producingReminders = true;
+      try {
+        const summary = await produceReminders(db);
+        if (summary.emitted > 0) {
+          console.warn(
+            `[worker] reminders: emitted=${summary.emitted} alerts=${summary.alertsCreated} skipped=${summary.skipped}`,
+          );
+        }
+      } catch (error) {
+        console.error('[worker] reminder producer failed:', error instanceof Error ? error.message : error);
+      } finally {
+        producingReminders = false;
+      }
+    }, 60_000)
+  : null;
+reminders?.unref?.();
+
 async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
   console.warn(`[worker] ${signal} received — draining and stopping`);
   clearInterval(heartbeat);
   clearInterval(poll);
+  if (reminders) clearInterval(reminders);
   await consumer.close();
   await queue.close();
   await db.$client.end();

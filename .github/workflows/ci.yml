@@ -217,7 +217,7 @@ jobs:
       - name: Install browser test dependencies
         run: |
           pnpm install --frozen-lockfile
-          pnpm exec playwright install --with-deps chromium webkit
+          pnpm exec playwright install --with-deps chromium webkit firefox
 
       - name: Run browser tests against Compose
         run: |

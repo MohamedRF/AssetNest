@@ -13,6 +13,7 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Badge } from '../ui/badge';
+import { AlertsBell } from './AlertsBell';
 import { useAuth } from '../../lib/auth';
 import { useSelectedWorkspace } from '../../lib/use-selected-workspace';
 
@@ -321,6 +322,7 @@ export function Topbar({ onOpenDrawer }: TopbarProps) {
             <span className="hidden sm:inline">New asset</span>
           </Link>
         )}
+        <AlertsBell />
         <UserMenu />
       </div>
     </header>

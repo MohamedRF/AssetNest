@@ -65,13 +65,13 @@ The [Compose guide](infrastructure/compose/README.md) covers PowerShell and Bash
 
 - **Build the inventory.** Add and edit assets with unique tags, serial numbers, locations, and private documents. Record purchase prices in your chosen currency, or import an existing inventory with a CSV preview and validation.
 - **Label and find equipment.** Print QR codes from 20–100 mm or select up to 100 assets for a batch. A signed-in phone can scan from **Assets → Scan QR** over HTTPS. With report access and workspace exports enabled, download a ZIP of SVGs and matching asset details.
-- **Track custody and upkeep.** Assign, return, and transfer equipment while keeping its history. Record warranty dates, maintenance schedules, and service costs.
+- **Track custody and upkeep.** Assign, return, and transfer equipment while keeping its history. Record warranty dates and maintenance schedules — a reminder producer emails members and fills the in-app alerts inbox before warranties expire or service comes due.
 - **Count what’s on site.** Open a location-based audit, mark assets present, missing, or moved, and export inventory reports as CSV.
 
 ## Workspace controls and integrations
 
 - **Access and approvals.** Invite members with workspace roles, configure optional OIDC sign-in, and set audit retention and export policies. Require approval for retirement or disposal where your workflow calls for it. [Operations guide](DEPLOYMENT_OPERATIONS.md)
-- **API and automation.** Use workspace-scoped API tokens, the TypeScript SDK, signed webhooks, or the optional MCP endpoint. A running instance serves Swagger UI at `/api/docs` and OpenAPI JSON at `/api/docs-json`. [API specification](API_SPECIFICATION.md) · [SDK](packages/sdk/README.md) · [Examples](examples/README.md)
+- **API and automation.** Use workspace-scoped API tokens, the TypeScript SDK, signed webhooks, configurable automation rules (event → condition → alert/webhook), scheduled CSV/PDF reports, or the optional MCP endpoint. A running instance serves Swagger UI at `/api/docs` and OpenAPI JSON at `/api/docs-json`. [API specification](API_SPECIFICATION.md) · [SDK](packages/sdk/README.md) · [Examples](examples/README.md)
 - **Optional AI.** Configure OpenAI, Anthropic, Gemini, an OpenAI-compatible endpoint, or local Ollama. Use it to draft assets from invoices, suggest categories from photos, and search in plain language. Review proposed asset changes before applying them. [Provider setup](DEPLOYMENT_OPERATIONS.md#ai-endpoints-in-self-hosted-networks)
 
 ## Development

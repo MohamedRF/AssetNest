@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post } from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
@@ -16,25 +16,32 @@ import type { PublicUser } from '../auth/auth.service.js';
 import type { WorkspaceContext } from '../auth/workspace.guard.js';
 import { OrgService } from './org.service.js';
 import {
+  createAssetModelSchema,
   createCategorySchema,
   createLocationSchema,
   createVendorSchema,
+  updateAssetModelSchema,
   updateCategorySchema,
   updateLocationSchema,
   updateVendorSchema,
+  type CreateAssetModelInput,
   type CreateCategoryInput,
   type CreateLocationInput,
   type CreateVendorInput,
+  type UpdateAssetModelInput,
   type UpdateCategoryInput,
   type UpdateLocationInput,
   type UpdateVendorInput,
 } from './dto.js';
 import {
+  assetModelResponse,
   categoryResponse,
+  listAssetModelsResponse,
   listCategoriesResponse,
   listLocationsResponse,
   listVendorsResponse,
   locationResponse,
+  okResponse,
   vendorResponse,
 } from './openapi.js';
 
@@ -159,5 +166,56 @@ export class OrgController {
     @Body(new ZodValidationPipe(updateVendorSchema)) body: UpdateVendorInput,
   ) {
     return this.orgService.updateVendor(ctx, user.id, vendorId, body);
+  }
+
+  // ─── Asset models ────────────────────────────────────────────────────────
+
+  @Get('asset-models')
+  @ApiOperation({ operationId: 'listAssetModels' })
+  @ApiOkResponse({ schema: listAssetModelsResponse })
+  @RequirePermissions('assets:read')
+  async listAssetModels(@CurrentWorkspace() ctx: WorkspaceContext) {
+    return { assetModels: await this.orgService.listAssetModels(ctx) };
+  }
+
+  @Post('asset-models')
+  @ApiOperation({ operationId: 'createAssetModel' })
+  @ApiBody({ schema: openApiSchema(createAssetModelSchema, 'input') })
+  @ApiCreatedResponse({ schema: assetModelResponse })
+  @RequirePermissions('assets:write')
+  @HttpCode(HttpStatus.CREATED)
+  async createAssetModel(
+    @CurrentWorkspace() ctx: WorkspaceContext,
+    @CurrentUser() user: PublicUser,
+    @Body(new ZodValidationPipe(createAssetModelSchema)) body: CreateAssetModelInput,
+  ) {
+    return this.orgService.createAssetModel(ctx, user.id, body);
+  }
+
+  @Patch('asset-models/:modelId')
+  @ApiOperation({ operationId: 'updateAssetModel' })
+  @ApiBody({ schema: openApiSchema(updateAssetModelSchema, 'input') })
+  @ApiOkResponse({ schema: assetModelResponse })
+  @RequirePermissions('assets:write')
+  async updateAssetModel(
+    @CurrentWorkspace() ctx: WorkspaceContext,
+    @CurrentUser() user: PublicUser,
+    @Param('modelId') modelId: string,
+    @Body(new ZodValidationPipe(updateAssetModelSchema)) body: UpdateAssetModelInput,
+  ) {
+    return this.orgService.updateAssetModel(ctx, user.id, modelId, body);
+  }
+
+  @Delete('asset-models/:modelId')
+  @ApiOperation({ operationId: 'deleteAssetModel' })
+  @ApiOkResponse({ schema: okResponse })
+  @RequirePermissions('assets:write')
+  @HttpCode(HttpStatus.OK)
+  async removeAssetModel(
+    @CurrentWorkspace() ctx: WorkspaceContext,
+    @CurrentUser() user: PublicUser,
+    @Param('modelId') modelId: string,
+  ) {
+    return this.orgService.removeAssetModel(ctx, user.id, modelId);
   }
 }

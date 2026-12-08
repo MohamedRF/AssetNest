@@ -11,9 +11,15 @@ import {
   isValidAssetTag,
   isValidAuditRetentionDays,
   isValidWorkflowRule,
+  automationConditionMatches,
+  isAutomationAction,
+  isAutomationTrigger,
   normalizeAssetTag,
+  nextScheduledRun,
   permissionsForRole,
   roleHasPermission,
+  straightLineDepreciation,
+  usefulLifeYearsFromCategorySchema,
 } from './index.js';
 
 describe('asset lifecycle transitions', () => {
@@ -190,6 +196,72 @@ describe('asset tags', () => {
     expect(isValidAssetTag('OFF_0001')).toBe(false);
     expect(isValidAssetTag('-OFF-1')).toBe(false);
     expect(isValidAssetTag('')).toBe(false);
+  });
+});
+
+describe('straight-line depreciation', () => {
+  it('halves book value after half the useful life', () => {
+    const result = straightLineDepreciation(
+      { amount: '4000.00', purchasedAt: '2024-01-01', usefulLifeYears: 4 },
+      '2025-12-31', // 730 of 1460 days (2024 is a leap year: 366+364=730)
+    );
+    expect(result?.usefulLifeYears).toBe(4);
+    expect(result?.depreciatedAmount).toBe('2000.00');
+    expect(result?.bookValue).toBe('2000.00');
+    expect(result?.fullyDepreciated).toBe(false);
+  });
+
+  it('clamps at full depreciation and never goes negative', () => {
+    const result = straightLineDepreciation(
+      { amount: '100.00', purchasedAt: '2020-01-01', usefulLifeYears: 2 },
+      '2026-01-01',
+    );
+    expect(result?.bookValue).toBe('0.00');
+    expect(result?.fullyDepreciated).toBe(true);
+  });
+
+  it('returns null for unusable inputs instead of inventing values', () => {
+    expect(
+      straightLineDepreciation({ amount: '-1', purchasedAt: '2024-01-01', usefulLifeYears: 4 }),
+    ).toBeNull();
+    expect(
+      straightLineDepreciation({ amount: '10', purchasedAt: '01/01/2024', usefulLifeYears: 4 }),
+    ).toBeNull();
+    expect(
+      straightLineDepreciation({ amount: '10', purchasedAt: '2024-01-01', usefulLifeYears: 0 }),
+    ).toBeNull();
+  });
+
+  it('reads usefulLifeYears from a category schema defensively', () => {
+    expect(usefulLifeYearsFromCategorySchema({ usefulLifeYears: 5 })).toBe(5);
+    expect(usefulLifeYearsFromCategorySchema({ usefulLifeYears: '5' })).toBeNull();
+    expect(usefulLifeYearsFromCategorySchema(null)).toBeNull();
+    expect(usefulLifeYearsFromCategorySchema({})).toBeNull();
+  });
+});
+
+describe('nextScheduledRun', () => {
+  const from = new Date('2026-01-31T10:00:00Z');
+  it('advances daily, weekly and monthly in UTC', () => {
+    expect(nextScheduledRun('daily', from).toISOString()).toBe('2026-02-01T10:00:00.000Z');
+    expect(nextScheduledRun('weekly', from).toISOString()).toBe('2026-02-07T10:00:00.000Z');
+    expect(nextScheduledRun('monthly', from).toISOString()).toBe('2026-03-03T10:00:00.000Z');
+  });
+});
+
+describe('automation triggers and conditions', () => {
+  it('recognizes known triggers and actions only', () => {
+    expect(isAutomationTrigger('asset.status_changed')).toBe(true);
+    expect(isAutomationTrigger('asset.exploded')).toBe(false);
+    expect(isAutomationAction('notify')).toBe(true);
+    expect(isAutomationAction('delete-everything')).toBe(false);
+  });
+
+  it('matches flat string-equality conditions against payloads', () => {
+    expect(automationConditionMatches({}, { to: 'lost' })).toBe(true);
+    expect(automationConditionMatches({ to: 'lost' }, { to: 'lost' })).toBe(true);
+    expect(automationConditionMatches({ to: 'lost' }, { to: 'available' })).toBe(false);
+    expect(automationConditionMatches({ to: 'lost', status: 'available' }, { to: 'lost' })).toBe(false);
   });
 });
 

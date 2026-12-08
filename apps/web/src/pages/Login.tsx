@@ -178,6 +178,12 @@ export function Login() {
                   {fieldErrors.password}
                 </p>
               )}
+              <Link
+                to="/forgot-password"
+                className="self-end text-sm font-medium text-accent hover:underline"
+              >
+                Forgot password?
+              </Link>
             </div>
 
             <Button type="submit" size="md" className="mt-2 w-full" disabled={submitting}>

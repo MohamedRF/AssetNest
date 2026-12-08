@@ -5,6 +5,8 @@ export const LOCATION_TYPES = ['building', 'floor', 'room', 'shelf', 'area', 'ot
 export const createCategorySchema = z.object({
   name: z.string().trim().min(1, 'Category name is required').max(120),
   description: z.string().trim().max(500).optional(),
+  /** Informational straight-line depreciation life (years), stored in schemaJson. */
+  usefulLifeYears: z.number().int().min(1).max(50).optional(),
 });
 export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
 
@@ -47,3 +49,15 @@ export const updateVendorSchema = createVendorSchema
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'At least one field must be provided');
 export type UpdateVendorInput = z.infer<typeof updateVendorSchema>;
+
+export const createAssetModelSchema = z.object({
+  maker: z.string().trim().min(1, 'Maker is required').max(120),
+  modelName: z.string().trim().min(1, 'Model name is required').max(120),
+  categoryId: z.uuid().nullable().optional(),
+});
+export type CreateAssetModelInput = z.infer<typeof createAssetModelSchema>;
+
+export const updateAssetModelSchema = createAssetModelSchema
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, 'At least one field must be provided');
+export type UpdateAssetModelInput = z.infer<typeof updateAssetModelSchema>;

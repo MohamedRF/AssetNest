@@ -26,6 +26,7 @@ export const createExportResponse = openApiSchema(
   z.object({
     id: z.uuid(),
     report: reportKind,
+    format: z.enum(['csv', 'pdf']),
     status: z.literal('completed'),
     downloadUrl: z.string().describe('Relative path to download the export through the authenticated API.'),
   }),

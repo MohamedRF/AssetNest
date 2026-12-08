@@ -46,6 +46,24 @@ export const restOperations = {
       '200': 'json',
     },
   },
+  forgotPassword: {
+    method: 'POST',
+    path: '/api/v1/auth/forgot-password',
+    bearer: false,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  resetPassword: {
+    method: 'POST',
+    path: '/api/v1/auth/reset-password',
+    bearer: false,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
   logout: {
     method: 'POST',
     path: '/api/v1/auth/logout',
@@ -280,6 +298,42 @@ export const restOperations = {
       '200': 'json',
     },
   },
+  listAssetModels: {
+    method: 'GET',
+    path: '/api/v1/workspaces/{workspaceId}/asset-models',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  createAssetModel: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/asset-models',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '201': 'json',
+    },
+  },
+  updateAssetModel: {
+    method: 'PATCH',
+    path: '/api/v1/workspaces/{workspaceId}/asset-models/{modelId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  deleteAssetModel: {
+    method: 'DELETE',
+    path: '/api/v1/workspaces/{workspaceId}/asset-models/{modelId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
   listAssets: {
     method: 'GET',
     path: '/api/v1/workspaces/{workspaceId}/assets',
@@ -296,6 +350,15 @@ export const restOperations = {
     multipart: false,
     responseFormats: {
       '201': 'json',
+    },
+  },
+  bulkActionAssets: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/assets/bulk',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
     },
   },
   getAsset: {
@@ -703,6 +766,42 @@ export const restOperations = {
       '200': 'text',
     },
   },
+  listScheduledExports: {
+    method: 'GET',
+    path: '/api/v1/workspaces/{workspaceId}/scheduled-exports',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  createScheduledExport: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/scheduled-exports',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '201': 'json',
+    },
+  },
+  updateScheduledExport: {
+    method: 'PATCH',
+    path: '/api/v1/workspaces/{workspaceId}/scheduled-exports/{scheduleId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  deleteScheduledExport: {
+    method: 'DELETE',
+    path: '/api/v1/workspaces/{workspaceId}/scheduled-exports/{scheduleId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
   createApiToken: {
     method: 'POST',
     path: '/api/v1/workspaces/{workspaceId}/api-tokens',
@@ -985,6 +1084,186 @@ export const restOperations = {
   getOwnAiJob: {
     method: 'GET',
     path: '/api/v1/workspaces/{workspaceId}/ai/jobs/{jobId}',
+    bearer: false,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  listAlerts: {
+    method: 'GET',
+    path: '/api/v1/workspaces/{workspaceId}/alerts',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  markAllAlertsRead: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/alerts/read-all',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  markAlertRead: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/alerts/{alertId}/read',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  listSavedViews: {
+    method: 'GET',
+    path: '/api/v1/workspaces/{workspaceId}/saved-views',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  createSavedView: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/saved-views',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '201': 'json',
+    },
+  },
+  updateSavedView: {
+    method: 'PATCH',
+    path: '/api/v1/workspaces/{workspaceId}/saved-views/{viewId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  deleteSavedView: {
+    method: 'DELETE',
+    path: '/api/v1/workspaces/{workspaceId}/saved-views/{viewId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  listKits: {
+    method: 'GET',
+    path: '/api/v1/workspaces/{workspaceId}/kits',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  createKit: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/kits',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '201': 'json',
+    },
+  },
+  getKit: {
+    method: 'GET',
+    path: '/api/v1/workspaces/{workspaceId}/kits/{kitId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  updateKit: {
+    method: 'PATCH',
+    path: '/api/v1/workspaces/{workspaceId}/kits/{kitId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  deleteKit: {
+    method: 'DELETE',
+    path: '/api/v1/workspaces/{workspaceId}/kits/{kitId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  addKitItem: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/kits/{kitId}/items',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '201': 'json',
+    },
+  },
+  updateKitItem: {
+    method: 'PATCH',
+    path: '/api/v1/workspaces/{workspaceId}/kits/{kitId}/items/{itemId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  removeKitItem: {
+    method: 'DELETE',
+    path: '/api/v1/workspaces/{workspaceId}/kits/{kitId}/items/{itemId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  listAutomationRules: {
+    method: 'GET',
+    path: '/api/v1/workspaces/{workspaceId}/automation-rules',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  createAutomationRule: {
+    method: 'POST',
+    path: '/api/v1/workspaces/{workspaceId}/automation-rules',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '201': 'json',
+    },
+  },
+  updateAutomationRule: {
+    method: 'PATCH',
+    path: '/api/v1/workspaces/{workspaceId}/automation-rules/{ruleId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  deleteAutomationRule: {
+    method: 'DELETE',
+    path: '/api/v1/workspaces/{workspaceId}/automation-rules/{ruleId}',
+    bearer: true,
+    multipart: false,
+    responseFormats: {
+      '200': 'json',
+    },
+  },
+  getMetrics: {
+    method: 'GET',
+    path: '/api/v1/metrics',
     bearer: false,
     multipart: false,
     responseFormats: {

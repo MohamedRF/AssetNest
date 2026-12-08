@@ -40,7 +40,7 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
-    profiles: ['infra', 'app']
+    profiles: ['infra', 'app', 'backup']
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env (see infrastructure/compose/README.md)}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see infrastructure/compose/README.md)}
@@ -109,6 +109,19 @@ services:
         condition: service_healthy
 
   # ---------------------------------------------------------------------------
+  # One-shot ownership init for the private_files volume. A fresh named volume
+  # is root-owned; the api/worker run as uid 1000 (node) and cannot write
+  # documents/exports into it. This job creates the layout and chowns it once.
+  # ---------------------------------------------------------------------------
+  files-init:
+    image: postgres:17-alpine
+    profiles: ['app']
+    volumes:
+      - private_files:/data/private-files
+    command: ['sh', '-c', 'mkdir -p /data/private-files/exports && chown -R 1000:1000 /data/private-files']
+    restart: 'no'
+
+  # ---------------------------------------------------------------------------
   # API — NestJS on port 3000. Not published on the host: Caddy proxies /api/*
   # and /health/* to it. If you need direct access while debugging, add a
   # "127.0.0.1:3000:3000" ports mapping temporarily.
@@ -135,7 +148,10 @@ services:
       # database is reachable as `postgres`, not `localhost`.
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379
-      STORAGE_DRIVER: local
+      # local (default, private_files volume) or s3 — for s3 also set S3_BUCKET
+      # (and optionally S3_REGION/S3_ENDPOINT/S3_FORCE_PATH_STYLE + credentials)
+      # in .env; they arrive via env_file below.
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       # Private files live in the private_files named volume, NOT in the image.
       STORAGE_ROOT: /data/private-files
     volumes:
@@ -146,6 +162,8 @@ services:
       redis:
         condition: service_healthy
       migrate:
+        condition: service_completed_successfully
+      files-init:
         condition: service_completed_successfully
     healthcheck:
       test:
@@ -187,6 +205,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      files-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ['CMD', 'pgrep', '-f', 'apps/worker/dist/main.js']
       interval: 30s
@@ -224,7 +244,39 @@ services:
       retries: 6
       start_period: 10s
 
+  # ---------------------------------------------------------------------------
+  # Scheduled backup sidecar (profile: backup). Runs backup.sh on an interval
+  # (BACKUP_INTERVAL_SECONDS, default daily) into the backups volume:
+  #   docker compose --env-file .env -f infrastructure/compose/compose.yaml \
+  #     --profile app --profile backup up -d
+  # For point-in-time recovery beyond the daily dump, see
+  # DEPLOYMENT_OPERATIONS.md (§Backup and restore → PITR).
+  # ---------------------------------------------------------------------------
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    profiles: ['backup']
+    env_file:
+      - path: ../../.env
+        required: true
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      BACKUP_DIR: /backups
+      STORAGE_ROOT: /data/private-files
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - backups:/backups
+      - private_files:/data/private-files:ro
+      - ../../infrastructure/scripts:/scripts:ro
+    command: ['sh', '/scripts/backup-sidecar.sh']
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
+  # Scheduled-backup sidecar output (profile: backup).
+  backups:
   # PostgreSQL data directory. Back up with pg_dump; volume snapshots alone are
   # not a consistent backup. See infrastructure/compose/README.md (Backup).
   pgdata:

@@ -79,3 +79,26 @@ export const listAssetsQuerySchema = z.object({
   order: z.enum(['asc', 'desc']).default('desc'),
 });
 export type ListAssetsQuery = z.infer<typeof listAssetsQuerySchema>;
+
+export const BULK_ACTIONS = ['archive', 'set-condition', 'set-status'] as const;
+export type BulkAction = (typeof BULK_ACTIONS)[number];
+
+export const bulkActionSchema = z
+  .object({
+    assetIds: z
+      .array(z.uuid())
+      .min(1, 'Select at least one asset')
+      .max(100, 'At most 100 assets per bulk action'),
+    action: z.enum(BULK_ACTIONS),
+    condition: z.enum(CONDITION).optional(),
+    status: z.enum(ASSET_STATUSES).optional(),
+  })
+  .refine((v) => v.action !== 'set-condition' || v.condition !== undefined, {
+    message: 'condition is required for set-condition',
+    path: ['condition'],
+  })
+  .refine((v) => v.action !== 'set-status' || v.status !== undefined, {
+    message: 'status is required for set-status',
+    path: ['status'],
+  });
+export type BulkActionInput = z.infer<typeof bulkActionSchema>;

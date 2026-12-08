@@ -1,15 +1,17 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, ne, sql } from 'drizzle-orm';
-import { categories, locations, vendors } from '@assetnest/db';
+import { assetModels, categories, locations, vendors } from '@assetnest/db';
 import type { Database } from '@assetnest/db';
 import { DATABASE } from '../common/tokens.js';
 import { writeAuditLog } from '../common/audit.js';
 import { httpCode, isUniqueViolation } from '../common/problem.js';
 import type { WorkspaceContext } from '../auth/workspace.guard.js';
 import type {
+  CreateAssetModelInput,
   CreateCategoryInput,
   CreateLocationInput,
   CreateVendorInput,
+  UpdateAssetModelInput,
   UpdateCategoryInput,
   UpdateLocationInput,
   UpdateVendorInput,
@@ -44,7 +46,12 @@ export class OrgService {
     try {
       const [created] = await this.db
         .insert(categories)
-        .values({ workspaceId: ctx.workspaceId, name: input.name, description: input.description })
+        .values({
+          workspaceId: ctx.workspaceId,
+          name: input.name,
+          description: input.description,
+          schemaJson: input.usefulLifeYears ? { usefulLifeYears: input.usefulLifeYears } : {},
+        })
         .returning();
       await writeAuditLog(this.db, {
         workspaceId: ctx.workspaceId,
@@ -73,9 +80,28 @@ export class OrgService {
     categoryId: string,
     input: UpdateCategoryInput,
   ) {
+    const { usefulLifeYears, ...fields } = input;
+    const [current] = await this.db
+      .select({ schemaJson: categories.schemaJson })
+      .from(categories)
+      .where(and(eq(categories.id, categoryId), eq(categories.workspaceId, ctx.workspaceId)))
+      .limit(1);
+    const schemaJson =
+      usefulLifeYears === undefined
+        ? undefined
+        : {
+            ...(typeof current?.schemaJson === 'object' && current.schemaJson !== null
+              ? (current.schemaJson as Record<string, unknown>)
+              : {}),
+            usefulLifeYears,
+          };
     const [updated] = await this.db
       .update(categories)
-      .set({ ...input, updatedAt: new Date() })
+      .set({
+        ...fields,
+        ...(schemaJson !== undefined ? { schemaJson } : {}),
+        updatedAt: new Date(),
+      })
       .where(and(eq(categories.id, categoryId), eq(categories.workspaceId, ctx.workspaceId)))
       .returning();
     if (!updated) {
@@ -310,5 +336,101 @@ export class OrgService {
       metadata: { fields: Object.keys(input) },
     });
     return updated!;
+  }
+
+  // ─── Asset models ────────────────────────────────────────────────────────
+
+  async listAssetModels(ctx: WorkspaceContext) {
+    return this.db
+      .select()
+      .from(assetModels)
+      .where(eq(assetModels.workspaceId, ctx.workspaceId))
+      .orderBy(asc(assetModels.maker), asc(assetModels.modelName));
+  }
+
+  private async ensureCategory(ctx: WorkspaceContext, categoryId: string) {
+    const [category] = await this.db
+      .select({ id: categories.id })
+      .from(categories)
+      .where(and(eq(categories.id, categoryId), eq(categories.workspaceId, ctx.workspaceId)))
+      .limit(1);
+    if (!category) {
+      throw httpCode(HttpStatus.BAD_REQUEST, 'Category not found in this workspace', 'CATEGORY_NOT_FOUND');
+    }
+  }
+
+  async createAssetModel(ctx: WorkspaceContext, actorId: string, input: CreateAssetModelInput) {
+    if (input.categoryId) {
+      await this.ensureCategory(ctx, input.categoryId);
+    }
+    const [created] = await this.db
+      .insert(assetModels)
+      .values({
+        workspaceId: ctx.workspaceId,
+        categoryId: input.categoryId ?? null,
+        maker: input.maker,
+        modelName: input.modelName,
+      })
+      .returning();
+    await writeAuditLog(this.db, {
+      workspaceId: ctx.workspaceId,
+      actorId,
+      action: 'asset_model.created',
+      resource: 'asset_model',
+      resourceId: created!.id,
+      metadata: { maker: input.maker, modelName: input.modelName },
+    });
+    return created!;
+  }
+
+  async updateAssetModel(
+    ctx: WorkspaceContext,
+    actorId: string,
+    modelId: string,
+    input: UpdateAssetModelInput,
+  ) {
+    if (input.categoryId) {
+      await this.ensureCategory(ctx, input.categoryId);
+    }
+    const [updated] = await this.db
+      .update(assetModels)
+      .set({
+        ...(input.maker !== undefined ? { maker: input.maker } : {}),
+        ...(input.modelName !== undefined ? { modelName: input.modelName } : {}),
+        ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(assetModels.id, modelId), eq(assetModels.workspaceId, ctx.workspaceId)))
+      .returning();
+    if (!updated) {
+      throw httpCode(HttpStatus.NOT_FOUND, 'Asset model not found', 'ASSET_MODEL_NOT_FOUND');
+    }
+    await writeAuditLog(this.db, {
+      workspaceId: ctx.workspaceId,
+      actorId,
+      action: 'asset_model.updated',
+      resource: 'asset_model',
+      resourceId: updated.id,
+      metadata: { fields: Object.keys(input) },
+    });
+    return updated;
+  }
+
+  async removeAssetModel(ctx: WorkspaceContext, actorId: string, modelId: string) {
+    const [deleted] = await this.db
+      .delete(assetModels)
+      .where(and(eq(assetModels.id, modelId), eq(assetModels.workspaceId, ctx.workspaceId)))
+      .returning({ id: assetModels.id });
+    if (!deleted) {
+      throw httpCode(HttpStatus.NOT_FOUND, 'Asset model not found', 'ASSET_MODEL_NOT_FOUND');
+    }
+    await writeAuditLog(this.db, {
+      workspaceId: ctx.workspaceId,
+      actorId,
+      action: 'asset_model.deleted',
+      resource: 'asset_model',
+      resourceId: modelId,
+    });
+    return { ok: true };
   }
 }

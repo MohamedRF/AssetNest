@@ -2,13 +2,14 @@ import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import argon2 from 'argon2';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { AppConfig } from '@assetnest/config';
-import { users, sessions, memberships, workspaces } from '@assetnest/db';
+import { passwordResetTokens, users, sessions, memberships, workspaces } from '@assetnest/db';
 import type { Database } from '@assetnest/db';
 import { APP_CONFIG, DATABASE } from '../common/tokens.js';
 import { generateToken, sha256Hex } from '../common/crypto.js';
 import { deriveCsrfToken } from '../common/csrf.js';
 import { LOCKOUT_MINUTES, MAX_FAILED_ATTEMPTS, SESSION_TTL_SECONDS } from './auth.constants.js';
-import type { LoginInput, RegisterInput } from './dto.js';
+import { PASSWORD_RESET_MAILER, type PasswordResetMailer } from './password-reset-mailer.js';
+import type { ForgotPasswordInput, LoginInput, RegisterInput, ResetPasswordInput } from './dto.js';
 
 export interface PublicUser {
   id: string;
@@ -51,7 +52,109 @@ export class AuthService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(PASSWORD_RESET_MAILER) private readonly resetMailer: PasswordResetMailer,
   ) {}
+
+  /**
+   * Enumeration-safe password-reset request: always succeeds identically.
+   * For an active password account, any outstanding tokens are superseded,
+   * a fresh single-use token (sha256 at rest) is issued, and the reset link
+   * is mailed. Unknown / passwordless (OIDC-only) accounts are a silent no-op.
+   */
+  async requestPasswordReset(input: ForgotPasswordInput): Promise<void> {
+    const [user] = await this.db
+      .select({ id: users.id, email: users.email, passwordHash: users.passwordHash, status: users.status })
+      .from(users)
+      .where(sql`lower(${users.email}) = ${input.email}`)
+      .limit(1);
+    if (!user || user.status !== 'active' || !user.passwordHash) {
+      return;
+    }
+    const token = generateToken();
+    const expiresAt = new Date(Date.now() + this.config.PASSWORD_RESET_TTL_MINUTES * 60_000);
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: new Date() })
+        .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)));
+      await tx.insert(passwordResetTokens).values({
+        userId: user.id,
+        tokenHash: sha256Hex(token),
+        expiresAt,
+      });
+    });
+    const link = `${this.config.PUBLIC_APP_URL.replace(/\/+$/, '')}/reset-password?token=${token}`;
+    try {
+      await this.resetMailer.send({
+        to: user.email,
+        subject: 'Reset your AssetNest password',
+        text: [
+          'Someone requested a password reset for your AssetNest account.',
+          '',
+          `Reset your password: ${link}`,
+          '',
+          `This link expires in ${this.config.PASSWORD_RESET_TTL_MINUTES} minutes and can be used once.`,
+          'If you did not request this, ignore this email — your password is unchanged.',
+          '',
+        ].join('\n'),
+      });
+    } catch {
+      // Never fail the (enumeration-safe) request because mail is down; the
+      // token stays valid and the user can retry. No token material is logged.
+      console.warn(JSON.stringify({ msg: 'password_reset.mail_failed', userId: user.id }));
+    }
+  }
+
+  /**
+   * Consume a reset token atomically (conditional claim), set the new
+   * password, clear lockout state, and revoke every existing session.
+   */
+  async resetPassword(input: ResetPasswordInput): Promise<void> {
+    const newHash = await argon2.hash(input.newPassword, { type: argon2.argon2id });
+    const tokenHash = sha256Hex(input.token);
+    const [row] = await this.db
+      .select({
+        id: passwordResetTokens.id,
+        userId: passwordResetTokens.userId,
+        expiresAt: passwordResetTokens.expiresAt,
+        usedAt: passwordResetTokens.usedAt,
+      })
+      .from(passwordResetTokens)
+      .where(eq(passwordResetTokens.tokenHash, tokenHash))
+      .limit(1);
+    if (!row || row.usedAt !== null || row.expiresAt <= new Date()) {
+      throw authException(
+        HttpStatus.BAD_REQUEST,
+        'This reset link is invalid or has expired',
+        'INVALID_RESET_TOKEN',
+      );
+    }
+    const now = new Date();
+    const consumed = await this.db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt)))
+        .returning({ id: passwordResetTokens.id });
+      if (!claimed) return false;
+      await tx
+        .update(users)
+        .set({ passwordHash: newHash, failedLoginAttempts: 0, lockedUntil: null })
+        .where(eq(users.id, row.userId));
+      await tx
+        .update(sessions)
+        .set({ revokedAt: now })
+        .where(and(eq(sessions.userId, row.userId), isNull(sessions.revokedAt)));
+      return true;
+    });
+    if (!consumed) {
+      throw authException(
+        HttpStatus.BAD_REQUEST,
+        'This reset link is invalid or has expired',
+        'INVALID_RESET_TOKEN',
+      );
+    }
+  }
 
   async countUsers(): Promise<number> {
     const [row] = await this.db.select({ count: sql<number>`count(*)::int` }).from(users);

@@ -100,6 +100,30 @@ describe('loadConfig', () => {
     ).toThrow(ConfigError);
   });
 
+  it('defaults the post-0.1.0 feature flags sensibly', () => {
+    const config = loadConfig({ ...validEnv });
+    expect(config.PASSWORD_RESET_TTL_MINUTES).toBe(30);
+    expect(config.RATE_LIMIT_ENABLED).toBe(true);
+    expect(config.METRICS_ENABLED).toBe(false);
+    expect(config.REMINDERS_ENABLED).toBe(true);
+    expect(config.SCHEDULED_EXPORTS_ENABLED).toBe(true);
+    expect(config.S3_REGION).toBe('us-east-1');
+    expect(config.S3_FORCE_PATH_STYLE).toBe(false);
+  });
+
+  it('requires S3_BUCKET when STORAGE_DRIVER=s3', () => {
+    expect(() => loadConfig({ ...validEnv, STORAGE_DRIVER: 's3' })).toThrow(ConfigError);
+    const config = loadConfig({
+      ...validEnv,
+      STORAGE_DRIVER: 's3',
+      S3_BUCKET: 'assetnest-private',
+      S3_ENDPOINT: 'http://minio.local:9000',
+      S3_FORCE_PATH_STYLE: 'true',
+    });
+    expect(config.S3_BUCKET).toBe('assetnest-private');
+    expect(config.S3_FORCE_PATH_STYLE).toBe(true);
+  });
+
   it('publicConfig never includes secret material', () => {
     const config = loadConfig({ ...validEnv });
     const printed = JSON.stringify(publicConfig(config));

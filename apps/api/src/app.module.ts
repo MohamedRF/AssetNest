@@ -28,6 +28,11 @@ import { ApiTokensModule } from './api-tokens/api-tokens.module.js';
 import { WebhooksModule } from './webhooks/webhooks.module.js';
 import { AiModule } from './ai/ai.module.js';
 import { AiWorkflowsModule } from './ai/ai-workflows.module.js';
+import { AlertsModule } from './alerts/alerts.module.js';
+import { SavedViewsModule } from './saved-views/saved-views.module.js';
+import { KitsModule } from './kits/kits.module.js';
+import { AutomationModule } from './automation/automation.module.js';
+import { MetricsModule } from './metrics/metrics.module.js';
 
 /**
  * MCP (Model Context Protocol, revision 2026-07-28) is OPTIONAL and off by
@@ -102,6 +107,11 @@ const mcpRootModule = McpModule.forRootAsync({
     WebhooksModule,
     AiModule,
     AiWorkflowsModule,
+    AlertsModule,
+    SavedViewsModule,
+    KitsModule,
+    AutomationModule,
+    MetricsModule,
   ],
   controllers: [HealthController, VersionController],
 })

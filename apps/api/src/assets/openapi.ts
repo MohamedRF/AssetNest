@@ -31,6 +31,23 @@ export const assetDetailResponse = openApiSchema(
   assetRow.extend({
     tags: z.array(z.string()),
     customValues: z.record(z.string(), z.unknown()),
+    derived: z
+      .object({
+        usefulLifeYears: z.number().int(),
+        depreciatedAmount: z.string(),
+        bookValue: z.string(),
+        fullyDepreciated: z.boolean(),
+      })
+      .nullable()
+      .describe('Informational straight-line depreciation when purchase data + category useful life exist'),
+  }),
+);
+
+export const bulkActionResponse = openApiSchema(
+  z.object({
+    action: z.enum(['archive', 'set-condition', 'set-status']),
+    succeeded: z.array(z.uuid()),
+    failed: z.array(z.object({ assetId: z.uuid(), code: z.string(), detail: z.string() })),
   }),
 );
 

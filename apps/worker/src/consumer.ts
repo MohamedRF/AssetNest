@@ -3,6 +3,7 @@ import type { Database } from '@assetnest/db';
 import type { AppConfig } from '@assetnest/config';
 import type { EmailTransport, MailMessage } from './email.js';
 import { renderOutboxEvent, type OutboxEventLike } from './templates.js';
+import { evaluateAutomations } from './automation.js';
 
 export interface DeliverySummary {
   log: 'sent' | 'skipped';
@@ -103,6 +104,17 @@ export async function deliverOutboxEvent(
     }
   }
 
+  // Automation rules evaluate against the same event. Their side effects are
+  // idempotent on (rule, event), so a BullMQ retry re-runs this safely. A
+  // failure here is surfaced after the email-failure check below so neither
+  // failure mode is swallowed.
+  let automationError: unknown;
+  try {
+    await evaluateAutomations(db, event);
+  } catch (error) {
+    automationError = error;
+  }
+
   // If any recipient email failed, propagate the failure so the BullMQ job
   // handler throws and the queue retries with exponential backoff. Successful
   // ('sent') rows are never re-claimed on retry (claim-first logic above), so
@@ -110,6 +122,11 @@ export async function deliverOutboxEvent(
   // non-sensitive summary — never recipient emails or message bodies.
   if (emailFailed > 0) {
     throw new Error(`email delivery failed for ${emailFailed} recipient(s) of event ${event.id}`);
+  }
+  if (automationError) {
+    throw automationError instanceof Error
+      ? automationError
+      : new Error(`automation evaluation failed for event ${event.id}`);
   }
 
   return {

@@ -50,6 +50,7 @@ const assetFormSchema = z.object({
     ),
   serialNumber: z.string().trim().max(120, 'Serial numbers are limited to 120 characters.').optional(),
   categoryId: z.string().optional(),
+  modelId: z.string().optional(),
   locationId: z.string().optional(),
   status: z.enum(ASSET_STATUSES),
   condition: z.enum(ASSET_CONDITIONS),
@@ -80,6 +81,7 @@ type AssetFormField =
   | 'assetTag'
   | 'serialNumber'
   | 'categoryId'
+  | 'modelId'
   | 'locationId'
   | 'status'
   | 'condition'
@@ -94,6 +96,7 @@ const DEFAULT_VALUES = {
   assetTag: '',
   serialNumber: '',
   categoryId: '',
+  modelId: '',
   locationId: '',
   status: 'available' as AssetStatus,
   condition: 'good' as AssetCondition,
@@ -111,6 +114,7 @@ function valuesFromAsset(asset: AssetDetail): FormValues {
     assetTag: asset.assetTag,
     serialNumber: asset.serialNumber ?? '',
     categoryId: asset.categoryId ?? '',
+    modelId: asset.modelId ?? '',
     locationId: asset.locationId ?? '',
     status: asset.status,
     condition: asset.condition,
@@ -131,6 +135,7 @@ function assetChanges(
     displayName: values.displayName !== before.displayName ? validated.displayName : undefined,
     serialNumber: values.serialNumber !== before.serialNumber ? (validated.serialNumber ?? null) : undefined,
     categoryId: values.categoryId !== before.categoryId ? (validated.categoryId ?? null) : undefined,
+    modelId: values.modelId !== before.modelId ? (validated.modelId ?? null) : undefined,
     locationId: values.locationId !== before.locationId ? (validated.locationId ?? null) : undefined,
     condition: values.condition !== before.condition ? validated.condition : undefined,
     purchasedAt: values.purchasedAt !== before.purchasedAt ? (validated.purchasedAt ?? null) : undefined,
@@ -225,6 +230,10 @@ function AssetEditor({ workspaceId, asset }: { workspaceId: string; asset: Asset
     queryKey: ['locations', workspaceId],
     queryFn: () => api.get<OperationResult<'listLocations'>>(`/workspaces/${workspaceId}/locations`),
   });
+  const modelsQuery = useQuery({
+    queryKey: ['asset-models', workspaceId],
+    queryFn: () => api.get<OperationResult<'listAssetModels'>>(`/workspaces/${workspaceId}/asset-models`),
+  });
 
   const save = useMutation({
     mutationFn: (
@@ -289,6 +298,7 @@ function AssetEditor({ workspaceId, asset }: { workspaceId: string; asset: Asset
       assetTag: values.assetTag.toUpperCase(),
       serialNumber: values.serialNumber.trim() === '' ? undefined : values.serialNumber,
       categoryId: values.categoryId === '' ? undefined : values.categoryId,
+      modelId: values.modelId === '' ? undefined : values.modelId,
       locationId: values.locationId === '' ? undefined : values.locationId,
       purchasedAt: values.purchasedAt === '' ? undefined : values.purchasedAt,
       amount: values.amount === '' ? undefined : values.amount,
@@ -483,6 +493,34 @@ function AssetEditor({ workspaceId, asset }: { workspaceId: string; asset: Asset
                 {categoriesQuery.isError && (
                   <p id="asset-category-error" className="text-sm text-danger">
                     Could not load categories.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="asset-model">Asset model</Label>
+                <Select
+                  id="asset-model"
+                  name="modelId"
+                  disabled={!modelsQuery.data}
+                  aria-describedby={modelsQuery.isError ? 'asset-model-error' : undefined}
+                  value={values.modelId}
+                  onChange={(event) => setField('modelId', event.target.value)}
+                >
+                  <option value="">No model</option>
+                  {values.modelId &&
+                    !modelsQuery.data?.assetModels.some(({ id }) => id === values.modelId) && (
+                      <option value={values.modelId}>Current model</option>
+                    )}
+                  {(modelsQuery.data?.assetModels ?? []).map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.maker} {model.modelName}
+                    </option>
+                  ))}
+                </Select>
+                {modelsQuery.isError && (
+                  <p id="asset-model-error" className="text-sm text-danger">
+                    Could not load asset models.
                   </p>
                 )}
               </div>

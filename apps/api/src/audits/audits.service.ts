@@ -152,6 +152,63 @@ export class AuditsService {
         .where(and(eq(auditItems.auditId, auditId), eq(auditItems.assetId, input.assetId)))
         .limit(1);
       if (!item) {
+        // Scan-to-verify path: an asset sighted during the count that is not
+        // in the audit snapshot is recorded as an 'extra' sighting (a new
+        // item), rather than rejected — this is how physical extras surface.
+        if (input.observation === 'extra') {
+          const [asset] = await tx
+            .select({ id: assets.id })
+            .from(assets)
+            .where(
+              and(
+                eq(assets.id, input.assetId),
+                eq(assets.workspaceId, ctx.workspaceId),
+                isNull(assets.deletedAt),
+              ),
+            )
+            .limit(1);
+          if (!asset) {
+            throw httpCode(HttpStatus.NOT_FOUND, 'Asset not found', 'ASSET_NOT_FOUND');
+          }
+          if (input.observedLocationId) {
+            const [location] = await tx
+              .select({ id: locations.id })
+              .from(locations)
+              .where(
+                and(eq(locations.id, input.observedLocationId), eq(locations.workspaceId, ctx.workspaceId)),
+              )
+              .limit(1);
+            if (!location) {
+              throw httpCode(
+                HttpStatus.NOT_FOUND,
+                'Location not found in this workspace',
+                'LOCATION_NOT_FOUND',
+              );
+            }
+          }
+          const [created] = await tx
+            .insert(auditItems)
+            .values({
+              workspaceId: ctx.workspaceId,
+              auditId,
+              assetId: input.assetId,
+              observation: 'extra',
+              observedLocationId: input.observedLocationId ?? null,
+              observedBy: actorId,
+              observedAt: new Date(),
+              notes: input.notes ?? null,
+            })
+            .returning();
+          await writeAuditLog(tx, {
+            workspaceId: ctx.workspaceId,
+            actorId,
+            action: 'audit.item_verified',
+            resource: 'audit_item',
+            resourceId: created!.id,
+            metadata: { auditId, assetId: input.assetId, from: 'unobserved', to: 'extra', extra: true },
+          });
+          return created!;
+        }
         throw httpCode(HttpStatus.NOT_FOUND, 'Asset is not part of this audit scope', 'AUDIT_ITEM_NOT_FOUND');
       }
       if (input.observedLocationId) {

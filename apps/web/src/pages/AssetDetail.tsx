@@ -250,6 +250,23 @@ export function AssetDetailPage() {
                       <dd className="mt-0.5 text-sm">{formatPurchaseAmount(asset.amount, asset.currency)}</dd>
                     </div>
                   </div>
+                  {asset.derived && (
+                    <div className="flex items-start gap-2">
+                      <CircleDollarSign aria-hidden="true" className="mt-0.5 h-4 w-4 text-muted-foreground" />
+                      <div>
+                        <dt className="text-xs font-medium uppercase text-muted-foreground">
+                          Book value (informational)
+                        </dt>
+                        <dd className="mt-0.5 text-sm">
+                          {formatPurchaseAmount(asset.derived.bookValue, asset.currency)}
+                          <span className="block text-xs text-muted-foreground">
+                            Straight-line over {asset.derived.usefulLifeYears} years
+                            {asset.derived.fullyDepreciated ? ' · fully depreciated' : ''}
+                          </span>
+                        </dd>
+                      </div>
+                    </div>
+                  )}
                 </dl>
 
                 {asset.notes && (

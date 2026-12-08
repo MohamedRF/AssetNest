@@ -8,7 +8,6 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { createReadStream } from 'node:fs';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { CurrentWorkspace } from '../auth/current-workspace.decorator.js';
 import { RequirePermissions } from '../auth/permissions.decorator.js';
@@ -47,7 +46,7 @@ export class ExportsController {
     @CurrentUser() user: PublicUser,
     @Body(new ZodValidationPipe(createExportSchema)) body: CreateExportInput,
   ) {
-    return this.exportsService.generate(ctx, user.id, body.report);
+    return this.exportsService.generate(ctx, user.id, body.report, body.format);
   }
 
   @Get(':exportId/download')
@@ -67,12 +66,11 @@ export class ExportsController {
     @Param('exportId') exportId: string,
     @Res() res: Response,
   ) {
-    const { row, filePath, size } = await this.exportsService.getForDownload(ctx, exportId);
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    const { row, stream, size, format } = await this.exportsService.getForDownload(ctx, exportId);
+    res.setHeader('Content-Type', format === 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8');
     res.setHeader('Content-Length', String(size));
     res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('Content-Disposition', `attachment; filename="${row.report}-export.csv"`);
-    const stream = createReadStream(filePath);
+    res.setHeader('Content-Disposition', `attachment; filename="${row.report}-export.${format}"`);
     // A read error mid-download (file removed, disk fault) must not hang the
     // socket. If nothing has been written yet, return a clean error; otherwise
     // abort the connection so the client sees a truncated, failed download

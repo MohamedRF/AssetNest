@@ -1,23 +1,36 @@
-import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import {
   assets,
   assetEvents,
   assetTags,
   assetCustomValues,
+  assetModels,
   locations,
   categories,
   memberships,
 } from '@assetnest/db';
 import type { Database } from '@assetnest/db';
-import { canTransition, type AssetStatus, type WorkflowAction } from '@assetnest/domain';
+import {
+  canTransition,
+  straightLineDepreciation,
+  usefulLifeYearsFromCategorySchema,
+  type AssetStatus,
+  type WorkflowAction,
+} from '@assetnest/domain';
 import { DATABASE } from '../common/tokens.js';
 import { writeAuditLog } from '../common/audit.js';
 import { writeOutboxEvent } from '../common/outbox.js';
 import { httpCode, isUniqueViolation } from '../common/problem.js';
 import type { WorkspaceContext } from '../auth/workspace.guard.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
-import type { CreateAssetInput, ListAssetsQuery, StatusTransitionInput, UpdateAssetInput } from './dto.js';
+import type {
+  BulkActionInput,
+  CreateAssetInput,
+  ListAssetsQuery,
+  StatusTransitionInput,
+  UpdateAssetInput,
+} from './dto.js';
 
 type AssetRow = typeof assets.$inferSelect;
 
@@ -65,7 +78,30 @@ export class AssetsService {
       .select()
       .from(assetCustomValues)
       .where(and(eq(assetCustomValues.workspaceId, ctx.workspaceId), eq(assetCustomValues.assetId, assetId)));
-    return { ...asset, tags: tags.map((t) => t.tag), customValues: this.toCustomValuesMap(customValues) };
+    // Informational straight-line depreciation (never a valuation): only when
+    // purchase data and a category useful-life are configured.
+    let derived: ReturnType<typeof straightLineDepreciation> = null;
+    if (asset.amount !== null && asset.purchasedAt !== null && asset.categoryId !== null) {
+      const [category] = await this.db
+        .select({ schemaJson: categories.schemaJson })
+        .from(categories)
+        .where(and(eq(categories.id, asset.categoryId), eq(categories.workspaceId, ctx.workspaceId)))
+        .limit(1);
+      const life = usefulLifeYearsFromCategorySchema(category?.schemaJson);
+      if (life !== null) {
+        derived = straightLineDepreciation({
+          amount: asset.amount,
+          purchasedAt: asset.purchasedAt,
+          usefulLifeYears: life,
+        });
+      }
+    }
+    return {
+      ...asset,
+      tags: tags.map((t) => t.tag),
+      customValues: this.toCustomValuesMap(customValues),
+      derived,
+    };
   }
 
   private toCustomValuesMap(rows: Array<typeof assetCustomValues.$inferSelect>) {
@@ -133,6 +169,15 @@ export class AssetsService {
         .limit(1);
       if (!row)
         throw httpCode(HttpStatus.BAD_REQUEST, 'Category not found in this workspace', 'CATEGORY_NOT_FOUND');
+    }
+    if ('modelId' in input && input.modelId) {
+      const [row] = await this.db
+        .select({ id: assetModels.id })
+        .from(assetModels)
+        .where(and(eq(assetModels.id, input.modelId), eq(assetModels.workspaceId, ctx.workspaceId)))
+        .limit(1);
+      if (!row)
+        throw httpCode(HttpStatus.BAD_REQUEST, 'Asset model not found in this workspace', 'MODEL_NOT_FOUND');
     }
     if ('locationId' in input && input.locationId) {
       const [row] = await this.db
@@ -486,6 +531,66 @@ export class AssetsService {
       });
     });
     return this.get(ctx, assetId);
+  }
+
+  /**
+   * Bulk action over up to 100 assets. Each asset is processed through the
+   * same single-asset service paths (CAS versions, transition legality,
+   * approvals for retire/dispose, immutable history, audit) — failures are
+   * reported per asset instead of aborting the batch.
+   */
+  async bulkAction(ctx: WorkspaceContext, actorId: string, input: BulkActionInput) {
+    const succeeded: string[] = [];
+    const failed: Array<{ assetId: string; code: string; detail: string }> = [];
+    for (const assetId of input.assetIds) {
+      try {
+        if (input.action === 'archive') {
+          await this.archive(ctx, actorId, assetId);
+        } else {
+          const [current] = await this.db
+            .select({ version: assets.version })
+            .from(assets)
+            .where(
+              and(eq(assets.id, assetId), eq(assets.workspaceId, ctx.workspaceId), isNull(assets.deletedAt)),
+            )
+            .limit(1);
+          if (!current) {
+            isNotFound();
+          }
+          if (input.action === 'set-condition') {
+            await this.update(ctx, actorId, assetId, {
+              condition: input.condition!,
+              expectedVersion: current.version,
+            });
+          } else {
+            await this.transitionStatus(ctx, actorId, assetId, {
+              to: input.status!,
+              expectedVersion: current.version,
+            });
+          }
+        }
+        succeeded.push(assetId);
+      } catch (error) {
+        if (error instanceof HttpException) {
+          const body = error.getResponse() as { code?: unknown; message?: unknown };
+          failed.push({
+            assetId,
+            code: typeof body.code === 'string' ? body.code : 'ERROR',
+            detail: typeof body.message === 'string' ? body.message : 'Request failed',
+          });
+        } else {
+          failed.push({ assetId, code: 'ERROR', detail: 'Unexpected error' });
+        }
+      }
+    }
+    await writeAuditLog(this.db, {
+      workspaceId: ctx.workspaceId,
+      actorId,
+      action: 'asset.bulk_action',
+      resource: 'asset',
+      metadata: { action: input.action, succeeded: succeeded.length, failed: failed.length },
+    });
+    return { action: input.action, succeeded, failed };
   }
 
   async history(ctx: WorkspaceContext, assetId: string): Promise<AssetHistoryEntry[]> {

@@ -114,12 +114,23 @@ export class DocumentsController {
     @Res() res: Response,
   ) {
     const doc = await this.documentsService.downloadInfo(ctx, documentId);
+    let stream: Awaited<ReturnType<DocumentsService['downloadStream']>>;
+    try {
+      stream = await this.documentsService.downloadStream(doc.objectKey);
+    } catch {
+      throw httpCode(HttpStatus.GONE, 'Document file is missing', 'DOCUMENT_MISSING');
+    }
     const { ascii, encoded } = contentDispositionFilename(doc.originalName);
     res.setHeader('Content-Type', doc.mime);
     res.setHeader('Content-Length', String(doc.size));
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`);
-    this.documentsService.downloadStream(doc.objectKey).pipe(res);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(HttpStatus.INTERNAL_SERVER_ERROR).end();
+      else res.destroy();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
   }
 
   @Delete('documents/:documentId')

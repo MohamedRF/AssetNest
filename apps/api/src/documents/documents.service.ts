@@ -2,10 +2,10 @@ import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { assets, documents } from '@assetnest/db';
 import type { Database } from '@assetnest/db';
-import { DATABASE } from '../common/tokens.js';
+import { DATABASE, OBJECT_STORAGE } from '../common/tokens.js';
 import { writeAuditLog } from '../common/audit.js';
 import { httpCode } from '../common/problem.js';
-import { LocalStorage, sha256Hex } from './storage.js';
+import { sha256Hex, type ObjectStorage } from './storage.js';
 import { declaredMatchesSniffed, sniffMime } from './content-sniff.js';
 import type { DocumentKind } from './dto.js';
 import type { WorkspaceContext } from '../auth/workspace.guard.js';
@@ -21,7 +21,7 @@ export interface UploadedFileInput {
 export class DocumentsService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
-    @Inject(LocalStorage) private readonly storage: LocalStorage,
+    @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage,
   ) {}
 
   private async ensureAsset(ctx: WorkspaceContext, assetId: string) {
@@ -148,7 +148,7 @@ export class DocumentsService {
   }
 
   downloadStream(objectKey: string) {
-    return this.storage.stream(objectKey);
+    return this.storage.getStream(objectKey);
   }
 
   async remove(ctx: WorkspaceContext, actorId: string, documentId: string) {

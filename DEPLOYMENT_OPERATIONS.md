@@ -103,6 +103,42 @@ Targets and assumptions (revisit for each deployment):
   unique databases with the `DRILL_DB` prefix and drops its own databases
   after the run. Set `KEEP_DRILL=1` to keep the restored database for inspection.
 
+### Scheduled backups (Compose sidecar)
+
+With the reference stack you can run the same scripts on an interval instead of host cron:
+
+```sh
+docker compose --env-file .env -f infrastructure/compose/compose.yaml \
+  --profile app --profile backup up -d
+```
+
+The `backup` service (`infrastructure/scripts/backup-sidecar.sh`) runs `backup.sh` every
+`BACKUP_INTERVAL_SECONDS` (default `86400`) into the `backups` Docker volume, retaining
+`RETENTION_DAYS` (default 30) of dumps. Failures are logged and retried next interval.
+Off-volume copies are still your job: dumps contain plaintext tenant data.
+
+### Point-in-time recovery (PITR)
+
+The scheduled dump bounds data loss to one interval (RPO ≤24h by default). For a smaller
+RPO, run PostgreSQL with WAL archiving and restore to an arbitrary point between a base
+backup and the archived WAL stream:
+
+1. Take a physical base backup (`pg_basebackup`) and confirm a restore of it works.
+2. Enable WAL archiving on the server (`wal_level = replica` or `logical`,
+   `archive_mode = on`, `archive_command` shipping completed segments to durable
+   storage — outside the database volume). The reference `postgres:17-alpine` image
+   accepts these via `command:` flags or a mounted config; add them only with a tested
+   archive destination.
+3. Restore: start a fresh cluster from the base backup with
+   `restore_command` + `recovery_target_time` set to the desired stop point, promote,
+   then restore the matching private-files archive from the nearest dump **at or after**
+   that time (files and database must be consistent — stop writers during cutover).
+4. Rehearse the full procedure on a disposable host before relying on it; record the
+   measured RPO/RTO here per deployment.
+
+Managed Postgres/Redis and tooling such as pgBackRest or WAL-G implement steps 1–3
+directly; AssetNest itself stays storage- and tool-neutral.
+
 ### Upgrade / migration drills
 
 - Apply migrations from the previous release to a **copy** of a production-like
@@ -116,6 +152,13 @@ Targets and assumptions (revisit for each deployment):
 ## Monitoring
 
 JSON structured logs with requestId/workspaceId (no secrets), metrics for HTTP latency, queue lag, outbox backlog, delivery failures, storage capacity, DB pool, failed auth, AI latency/budget. Integrate optional OpenTelemetry, Prometheus/Grafana or user's existing monitoring stack. Logging sent to third parties is opt-in.
+
+The API exposes a Prometheus scrape endpoint at `GET /api/v1/metrics` when
+`METRICS_ENABLED=true` (HTTP request counters/histograms by method/route/status,
+process defaults, and outbox-unpublished gauges). It is unauthenticated by
+design — the standard Prometheus model — so restrict it at your reverse proxy
+or network layer. Worker reminder/automation activity is visible in logs and
+the workspace audit trail.
 
 ## Release and updates
 

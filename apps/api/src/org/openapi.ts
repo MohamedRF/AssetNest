@@ -32,3 +32,17 @@ export const locationResponse = openApiSchema(location);
 export const listLocationsResponse = openApiSchema(z.object({ locations: z.array(location) }));
 export const vendorResponse = openApiSchema(vendor);
 export const listVendorsResponse = openApiSchema(z.object({ vendors: z.array(vendor) }));
+
+const assetModel = z.object({
+  id: z.uuid(),
+  workspaceId: z.uuid(),
+  categoryId: z.uuid().nullable(),
+  maker: z.string(),
+  modelName: z.string(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+
+export const assetModelResponse = openApiSchema(assetModel);
+export const listAssetModelsResponse = openApiSchema(z.object({ assetModels: z.array(assetModel) }));
+export const okResponse = openApiSchema(z.object({ ok: z.literal(true) }));

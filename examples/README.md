@@ -5,12 +5,23 @@ local or self-hosted instance — no hosted services required.
 
 ## Files
 
-| File                              | What it is                                                                                                                  | Verification                                                                                                                                                                                                                                           |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `webhook-receiver.mjs`            | Zero-dependency Node server with raw-byte HMAC verification, a five-minute replay window, and signed event ID deduplication | Local HTTP test covers valid and altered payloads, duplicate events, stale timestamps, invalid UTF-8, and the 2 MiB limit.                                                                                                                             |
-| `import-assets.mjs`               | Bulk CSV → AssetNest via the HTTP API (Bearer `anst_` token), dry-run first with per-row verdicts, `--commit` to apply      | Executed against a live instance: dry-run reported an invalid `status` row (`maintenance` → valid options are e.g. `in_repair`); after fixing, dry-run clean; `--commit` imported 3 assets; re-run skipped 3 duplicates; temp token revoked afterwards |
-| `n8n-asset-webhook-receiver.json` | Reads raw webhook bytes, computes HMAC with a Crypto credential, and compares the signature before the ticket branch        | Workflow graph and Code nodes verified with synthetic fixtures. Live n8n verification pending.                                                                                                                                                         |
-| `n8n-asset-health.json`           | Daily digest of lost assets and warranties expiring within 30 days                                                          | Workflow graph and Code node verified with synthetic REST responses. Live n8n verification pending.                                                                                                                                                    |
+| File                              | What it is                                                                                                                  | Verification                                                                                                                                                                                                                                                        |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `webhook-receiver.mjs`            | Zero-dependency Node server with raw-byte HMAC verification, a five-minute replay window, and signed event ID deduplication | Local HTTP test covers valid and altered payloads, duplicate events, stale timestamps, invalid UTF-8, and the 2 MiB limit.                                                                                                                                          |
+| `import-assets.mjs`               | Bulk CSV → AssetNest via the HTTP API (Bearer `anst_` token), dry-run first with per-row verdicts, `--commit` to apply      | Executed against a live instance: dry-run reported an invalid `status` row (`maintenance` → valid options are e.g. `in_repair`); after fixing, dry-run clean; `--commit` imported 3 assets; re-run skipped 3 duplicates; temp token revoked afterwards              |
+| `n8n-asset-webhook-receiver.json` | Reads raw webhook bytes, computes HMAC with a Crypto credential, and compares the signature before the ticket branch        | Executed live in n8n (Docker): a correctly signed webhook completed successfully; a bad signature errored at verification. Live run used an env-secret Code-node variant of the HMAC step (see notes below); the shipped workflow uses a Crypto credential instead. |
+| `n8n-asset-health.json`           | Daily digest of lost assets and warranties expiring within 30 days                                                          | Workflow graph and Code node verified with synthetic REST responses. Live n8n verification pending.                                                                                                                                                                 |
+
+## n8n notes
+
+- Modern n8n runs Code nodes in task runners: `require('crypto')` (used by the
+  Verify node for constant-time comparison) needs
+  `NODE_FUNCTION_ALLOW_BUILTIN=crypto`, and reading secrets via `$env` needs
+  `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`. The shipped receiver workflow itself
+  uses a **Crypto node credential** for HMAC, so only the Verify node's
+  `crypto` require needs the allowlist entry.
+- The digest-health workflow still has only synthetic-fixture evidence; its
+  HTTP nodes need a live token + schedule to execute end to end.
 
 ## Auth model
 

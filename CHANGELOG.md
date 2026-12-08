@@ -6,6 +6,45 @@ All notable changes to AssetNest are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Reminders that fire**: a worker producer now evaluates warranty expiry and
+  maintenance due/overdue daily, emitting deduplicated outbox events (email +
+  webhooks) and per-member in-app alerts with an unread-count bell in the top bar.
+- **Password reset**: enumeration-safe `forgot-password`/`reset-password` flow
+  (hashed single-use tokens, sessions revoked on reset, mailed via SMTP or the
+  log transport) with web pages linked from sign-in.
+- **Rate limiting**: Redis-backed (in-memory fallback) fixed-window throttling
+  on register/login/forgot/reset endpoints with `429` + `Retry-After`.
+- **S3-compatible storage**: `STORAGE_DRIVER=s3` for documents and exports
+  (AWS SDK v3, custom endpoints/path-style for MinIO-style stores), verified
+  live against S3Mock.
+- **Saved views & bulk actions** on the asset list (owner-scoped views; bulk
+  archive/condition/status with per-asset results and full transition/approval
+  enforcement).
+- **Automation rules**: trigger → condition → notify/webhook actions evaluated
+  by the worker on outbox events, with a management page.
+- **Scheduled exports** (daily/weekly/monthly, CSV or PDF) claimed atomically
+  by an API-side scheduler; **PDF reports** for all three templates.
+- **Kits/collections** of assets with quantities, **asset model catalog**
+  (API + form select + Settings management), category useful-life with
+  informational straight-line book value on asset detail.
+- **Audit scan-to-verify**: camera/manual scan marks in-scope assets present
+  and records out-of-scope sightings as `extra`.
+- **Metrics**: Prometheus `GET /api/v1/metrics` (opt-in via `METRICS_ENABLED`).
+- **Scheduled backup sidecar** Compose profile (`--profile backup`) plus a
+  documented PITR procedure. Web routes are now code-split (main bundle
+  ~634 kB → ~332 kB). Browser custody coverage now includes Firefox.
+
+### Fixed
+
+- Compose: a `files-init` job chowns the `private_files` volume so the API
+  (uid 1000) can write documents/exports on a fresh stack.
+- Exports: a storage failure during generation no longer crashes the API
+  process via an unhandled PassThrough `error` event.
+- Dependencies: override `cross-spawn` to 7.1.1 (Windows command-injection
+  advisories via `@modelcontextprotocol/client`).
+
 ## [0.1.0] - 2026-11-21
 
 First public self-hostable release. Web-only; core operation never requires AI

@@ -14,6 +14,11 @@ function str(payload: Record<string, unknown>, key: string): string | undefined 
   return typeof value === 'string' ? value : undefined;
 }
 
+function num(payload: Record<string, unknown>, key: string): number | undefined {
+  const value = payload[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 /**
  * Text-only templates by design — no HTML, so no escaping bugs and no
  * tracking pixels. A deep link into the app is included when configured.
@@ -63,6 +68,45 @@ export function renderOutboxEvent(event: OutboxEventLike, config: AppConfig): Ma
         subject: `Asset archived${assetTag ? `: ${assetTag}` : ''}`,
         text: `An asset was archived. History is retained.\n\nAsset: ${assetTag ?? event.aggregateId}\n${deepLink}\n`,
       };
+    case 'warranty.expiring': {
+      const provider = str(event.payloadJson, 'provider');
+      const expiresOn = str(event.payloadJson, 'expiresOn');
+      const days = num(event.payloadJson, 'daysRemaining');
+      return {
+        to: '',
+        subject: `Warranty expiring${assetTag ? `: ${assetTag}` : ''}`,
+        text: `A warranty expires soon${provider ? ` (${provider})` : ''}.\n\nAsset: ${assetTag ?? event.aggregateId}\nExpires: ${expiresOn ?? 'unknown'}${days !== undefined ? ` (in ${days} day${days === 1 ? '' : 's'})` : ''}\n${deepLink}\n`,
+      };
+    }
+    case 'warranty.expired': {
+      const provider = str(event.payloadJson, 'provider');
+      const expiresOn = str(event.payloadJson, 'expiresOn');
+      return {
+        to: '',
+        subject: `Warranty expired${assetTag ? `: ${assetTag}` : ''}`,
+        text: `A warranty has expired${provider ? ` (${provider})` : ''}.\n\nAsset: ${assetTag ?? event.aggregateId}\nExpired: ${expiresOn ?? 'unknown'}\n${deepLink}\n`,
+      };
+    }
+    case 'maintenance.due': {
+      const title = str(event.payloadJson, 'planTitle');
+      const nextDueAt = str(event.payloadJson, 'nextDueAt');
+      const days = num(event.payloadJson, 'daysRemaining');
+      return {
+        to: '',
+        subject: `Maintenance due${assetTag ? `: ${assetTag}` : ''}`,
+        text: `Maintenance is due soon${title ? `: ${title}` : ''}.\n\nAsset: ${assetTag ?? event.aggregateId}\nDue: ${nextDueAt ?? 'unknown'}${days !== undefined ? ` (in ${days} day${days === 1 ? '' : 's'})` : ''}\n${deepLink}\n`,
+      };
+    }
+    case 'maintenance.overdue': {
+      const title = str(event.payloadJson, 'planTitle');
+      const nextDueAt = str(event.payloadJson, 'nextDueAt');
+      const days = num(event.payloadJson, 'daysRemaining');
+      return {
+        to: '',
+        subject: `Maintenance overdue${assetTag ? `: ${assetTag}` : ''}`,
+        text: `Maintenance is overdue${title ? `: ${title}` : ''}.\n\nAsset: ${assetTag ?? event.aggregateId}\nWas due: ${nextDueAt ?? 'unknown'}${days !== undefined ? ` (${Math.abs(days)} day${days === -1 ? '' : 's'} overdue)` : ''}\n${deepLink}\n`,
+      };
+    }
     default:
       return {
         to: '',

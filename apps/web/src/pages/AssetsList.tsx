@@ -1,24 +1,30 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Archive,
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   PackagePlus,
   Printer,
   QrCode,
+  Save,
   Search,
   Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
-import type { AssetListQuery, AssetPage, OperationResult } from '@assetnest/sdk';
+import type { AssetListQuery, AssetPage, OperationOptions, OperationResult } from '@assetnest/sdk';
 import { ASSET_STATUSES, AssetStatusBadge } from '../components/AssetStatusBadge';
 import { AssetLabelsDialog } from '../components/AssetLabelsDialog';
 import { AssetQrScanner } from '../components/AssetQrScanner';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
 import { Button, buttonVariants } from '../components/ui/button';
+import { useToast } from '../components/ui/toast';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/input';
 import { api, isApiError } from '../lib/api';
@@ -61,15 +67,28 @@ function describeFilters(filters: FilterDraft['filters']): string {
     .join(' · ');
 }
 
+const CONDITIONS = ['new', 'good', 'fair', 'poor', 'damaged', 'unknown'] as const;
+
 export function AssetsList() {
   const { workspace } = useSelectedWorkspace();
   const workspaceId = workspace?.id;
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   const [q, setQ] = useState(searchParams.get('q') ?? '');
   const [status, setStatus] = useState(searchParams.get('status') ?? '');
   const [condition, setCondition] = useState(searchParams.get('condition') ?? '');
+  const [categoryId, setCategoryId] = useState(searchParams.get('categoryId') ?? '');
+  const [locationId, setLocationId] = useState(searchParams.get('locationId') ?? '');
+  const [sort, setSort] = useState(searchParams.get('sort') ?? '');
+  const [order, setOrder] = useState(searchParams.get('order') ?? '');
+  const [viewName, setViewName] = useState('');
+  const [appliedViewId, setAppliedViewId] = useState('');
+  const [bulkCondition, setBulkCondition] = useState('');
+  const [bulkStatus, setBulkStatus] = useState('');
+  const [bulkArchiveOpen, setBulkArchiveOpen] = useState(false);
   const [lookup, setLookup] = useState('');
   const [selection, setSelection] = useState<{
     workspaceId: string;
@@ -89,7 +108,7 @@ export function AssetsList() {
   const canManageAssets = ['owner', 'admin', 'manager'].includes(workspace?.role ?? '');
   const canExportLabels = canManageAssets || workspace?.role === 'auditor';
   const selected = selection && selection.workspaceId === workspaceId ? selection.assets : NO_SELECTION;
-  const hasFilters = Boolean(q || status || condition);
+  const hasFilters = Boolean(q || status || condition || categoryId || locationId);
 
   const preview = useQuery({
     queryKey: ['ai-route-preview', workspaceId, 'natural_language_search'],
@@ -102,7 +121,7 @@ export function AssetsList() {
   const aiConsented = aiRouteKey !== '' && aiConsentRoute === aiRouteKey;
 
   const query = useQuery({
-    queryKey: ['assets', workspaceId, q, status, condition, page],
+    queryKey: ['assets', workspaceId, q, status, condition, categoryId, locationId, sort, order, page],
     enabled: workspaceId !== undefined,
     queryFn: () =>
       assetsApi.list(workspaceId, {
@@ -111,8 +130,108 @@ export function AssetsList() {
         q: q || undefined,
         status: (status || undefined) as AssetListQuery['status'],
         condition: (condition || undefined) as AssetListQuery['condition'],
+        categoryId: categoryId || undefined,
+        locationId: locationId || undefined,
+        ...(sort ? { sort: sort as AssetListQuery['sort'] } : {}),
+        ...(order ? { order: order as AssetListQuery['order'] } : {}),
       }),
   });
+
+  const savedViewsQuery = useQuery({
+    queryKey: ['saved-views', workspaceId],
+    enabled: workspaceId !== undefined,
+    queryFn: () => api.get<OperationResult<'listSavedViews'>>(`/workspaces/${workspaceId}/saved-views`),
+  });
+
+  const invalidateAssets = () => {
+    void queryClient.invalidateQueries({ queryKey: ['assets', workspaceId] });
+    void queryClient.invalidateQueries({ queryKey: ['dashboard-summary', workspaceId] });
+  };
+
+  const bulkAction = useMutation({
+    mutationFn: (body: OperationOptions<'bulkActionAssets'>['body']) =>
+      api.post<OperationResult<'bulkActionAssets'>>(`/workspaces/${workspaceId}/assets/bulk`, body),
+    onSuccess: (result) => {
+      invalidateAssets();
+      setSelection(undefined);
+      setBulkArchiveOpen(false);
+      if (result.failed.length > 0) {
+        toast({
+          title: `Bulk ${result.action}: ${result.succeeded.length} done, ${result.failed.length} failed`,
+          description: result.failed[0]?.detail ?? 'Some assets could not be updated.',
+          variant: 'warning',
+        });
+      } else {
+        toast({
+          title: 'Bulk action complete',
+          description: `${result.succeeded.length} asset${result.succeeded.length === 1 ? '' : 's'} updated.`,
+          variant: 'success',
+        });
+      }
+    },
+    onError: (error) => {
+      setBulkArchiveOpen(false);
+      toast({
+        title: 'Bulk action failed',
+        description: isApiError(error) ? error.detail : 'Please try again.',
+        variant: 'warning',
+      });
+    },
+  });
+
+  const currentQuery = () => ({
+    ...(q.trim() ? { q: q.trim() } : {}),
+    ...(status ? { status: status as AssetListQuery['status'] } : {}),
+    ...(condition ? { condition: condition as AssetListQuery['condition'] } : {}),
+    ...(categoryId ? { categoryId } : {}),
+    ...(locationId ? { locationId } : {}),
+    ...(sort ? { sort: sort as NonNullable<AssetListQuery['sort']> } : {}),
+    ...(order ? { order: order as NonNullable<AssetListQuery['order']> } : {}),
+  });
+
+  const saveView = useMutation({
+    mutationFn: () =>
+      api.post<OperationResult<'createSavedView'>>(`/workspaces/${workspaceId}/saved-views`, {
+        name: viewName.trim(),
+        query: currentQuery(),
+      }),
+    onSuccess: () => {
+      setViewName('');
+      void queryClient.invalidateQueries({ queryKey: ['saved-views', workspaceId] });
+      toast({ title: 'View saved', variant: 'success' });
+    },
+    onError: (error) =>
+      toast({
+        title: 'Could not save view',
+        description: isApiError(error) ? error.detail : 'Please try again.',
+        variant: 'warning',
+      }),
+  });
+
+  const deleteView = useMutation({
+    mutationFn: (viewId: string) => api.delete(`/workspaces/${workspaceId}/saved-views/${viewId}`),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['saved-views', workspaceId] }),
+    onError: (error) =>
+      toast({
+        title: 'Could not delete view',
+        description: isApiError(error) ? error.detail : 'Please try again.',
+        variant: 'warning',
+      }),
+  });
+
+  const applySavedView = (viewId: string) => {
+    const view = savedViewsQuery.data?.savedViews.find((candidate) => candidate.id === viewId);
+    if (!view) return;
+    setAppliedViewId(viewId);
+    const next = new URLSearchParams();
+    const stored = view.queryJson as Record<string, unknown>;
+    for (const key of ['q', 'status', 'condition', 'categoryId', 'locationId', 'sort', 'order'] as const) {
+      const value = stored[key];
+      if (typeof value === 'string' && value !== '') next.set(key, value);
+    }
+    next.set('page', '1');
+    setSearchParams(next, { replace: true });
+  };
 
   const total = query.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -262,6 +381,10 @@ export function AssetsList() {
     setQ(searchParams.get('q') ?? '');
     setStatus(searchParams.get('status') ?? '');
     setCondition(searchParams.get('condition') ?? '');
+    setCategoryId(searchParams.get('categoryId') ?? '');
+    setLocationId(searchParams.get('locationId') ?? '');
+    setSort(searchParams.get('sort') ?? '');
+    setOrder(searchParams.get('order') ?? '');
   }, [searchParams]);
 
   if (!workspaceId) {
@@ -376,6 +499,59 @@ export function AssetsList() {
         </div>
       </div>
 
+      {/* Saved views */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <Bookmark aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
+        <Select
+          aria-label="Saved views"
+          className="w-52"
+          value={appliedViewId}
+          onChange={(event) => applySavedView(event.target.value)}
+        >
+          <option value="">Saved views…</option>
+          {(savedViewsQuery.data?.savedViews ?? []).map((view) => (
+            <option key={view.id} value={view.id}>
+              {view.name}
+            </option>
+          ))}
+        </Select>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="Delete selected saved view"
+          disabled={appliedViewId === '' || deleteView.isPending}
+          onClick={() => {
+            deleteView.mutate(appliedViewId);
+            setAppliedViewId('');
+          }}
+        >
+          <Trash2 aria-hidden="true" className="h-4 w-4" />
+        </Button>
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (viewName.trim()) saveView.mutate();
+          }}
+        >
+          <Input
+            value={viewName}
+            onChange={(event) => setViewName(event.target.value)}
+            placeholder="Name this view…"
+            aria-label="Saved view name"
+            className="h-9 w-44"
+          />
+          <Button type="submit" variant="outline" size="sm" disabled={!viewName.trim() || saveView.isPending}>
+            <Save aria-hidden="true" className="h-4 w-4" />
+            Save view
+          </Button>
+        </form>
+        {hasFilters && (
+          <span className="text-xs text-muted-foreground">Filters active — save them as a view.</span>
+        )}
+      </div>
+
       {canUseAi && aiAvailable && (
         <form
           onSubmit={askAi}
@@ -463,6 +639,75 @@ export function AssetsList() {
           >
             <Printer aria-hidden="true" className="h-4 w-4" /> QR labels
           </Button>
+          {canManageAssets && selected.size > 0 && (
+            <>
+              <Select
+                aria-label="Bulk condition"
+                className="h-9 w-36"
+                value={bulkCondition}
+                onChange={(event) => setBulkCondition(event.target.value)}
+              >
+                <option value="">Condition…</option>
+                {CONDITIONS.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={bulkCondition === '' || bulkAction.isPending}
+                onClick={() =>
+                  bulkAction.mutate({
+                    assetIds: [...selected.keys()],
+                    action: 'set-condition',
+                    condition: bulkCondition as (typeof CONDITIONS)[number],
+                  })
+                }
+              >
+                Set condition
+              </Button>
+              <Select
+                aria-label="Bulk status"
+                className="h-9 w-36"
+                value={bulkStatus}
+                onChange={(event) => setBulkStatus(event.target.value)}
+              >
+                <option value="">Status…</option>
+                {ASSET_STATUSES.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={bulkStatus === '' || bulkAction.isPending}
+                onClick={() =>
+                  bulkAction.mutate({
+                    assetIds: [...selected.keys()],
+                    action: 'set-status',
+                    status: bulkStatus as (typeof ASSET_STATUSES)[number],
+                  })
+                }
+              >
+                Set status
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={bulkAction.isPending}
+                onClick={() => setBulkArchiveOpen(true)}
+              >
+                <Archive aria-hidden="true" className="h-4 w-4" /> Archive
+              </Button>
+            </>
+          )}
           {selected.size > 0 && (
             <Button type="button" variant="ghost" size="sm" onClick={() => setSelection(undefined)}>
               Clear selection
@@ -472,6 +717,17 @@ export function AssetsList() {
             {selected.size} selected{selected.size >= MAX_LABELS_PER_BATCH ? ' (batch limit)' : ''}
           </span>
         </div>
+      )}
+      {bulkArchiveOpen && (
+        <ConfirmDialog
+          open
+          onClose={() => setBulkArchiveOpen(false)}
+          onConfirm={() => bulkAction.mutate({ assetIds: [...selected.keys()], action: 'archive' })}
+          title={`Archive ${selected.size} asset${selected.size === 1 ? '' : 's'}?`}
+          description="Archived assets keep their full history and can no longer be assigned. This applies per asset — failures are reported individually."
+          confirmLabel="Archive assets"
+          tone="danger"
+        />
       )}
       {labelsOpen && selected.size > 0 && (
         <AssetLabelsDialog

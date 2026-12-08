@@ -24,12 +24,15 @@ import {
   assetDetailResponse,
   assetHistoryResponse,
   assetListResponse,
+  bulkActionResponse,
 } from './openapi.js';
 import {
+  bulkActionSchema,
   createAssetSchema,
   listAssetsQuerySchema,
   statusTransitionSchema,
   updateAssetSchema,
+  type BulkActionInput,
   type CreateAssetInput,
   type ListAssetsQuery,
   type StatusTransitionInput,
@@ -71,6 +74,23 @@ export class AssetsController {
     @Body(new ZodValidationPipe(createAssetSchema)) body: CreateAssetInput,
   ) {
     return this.assetsService.create(ctx, user.id, body);
+  }
+
+  @Post('bulk')
+  @ApiOperation({
+    operationId: 'bulkActionAssets',
+    description: 'Requires assets:write. Per-asset results; transition legality and approvals still apply.',
+  })
+  @ApiBody({ schema: openApiSchema(bulkActionSchema, 'input') })
+  @ApiOkResponse({ schema: bulkActionResponse })
+  @RequirePermissions('assets:write')
+  @HttpCode(HttpStatus.OK)
+  async bulkAction(
+    @CurrentWorkspace() ctx: WorkspaceContext,
+    @CurrentUser() user: PublicUser,
+    @Body(new ZodValidationPipe(bulkActionSchema)) body: BulkActionInput,
+  ) {
+    return this.assetsService.bulkAction(ctx, user.id, body);
   }
 
   @Get(':assetId')

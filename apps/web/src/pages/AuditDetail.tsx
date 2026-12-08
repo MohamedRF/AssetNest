@@ -9,6 +9,9 @@ import { Button } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EmptyState } from '../components/EmptyState';
 import { useToast } from '../components/ui/toast';
+import { AssetQrScanner } from '../components/AssetQrScanner';
+import { Input } from '../components/ui/input';
+import { parseAssetQr, type AssetQrTarget } from '../lib/asset-qr';
 import { api, isApiError } from '../lib/api';
 import { useSelectedWorkspace } from '../lib/use-selected-workspace';
 import { canAccessAuditSessions } from '../hooks/useAuditList';
@@ -59,6 +62,7 @@ export function AuditDetailPage() {
   const workspaceId = workspace?.id;
   const canManage = canAccessAuditSessions(workspace?.role);
   const [closeOpen, setCloseOpen] = useState(false);
+  const [scanCode, setScanCode] = useState('');
 
   const auditQuery = useQuery({
     queryKey: ['audit', workspaceId, auditId],
@@ -72,11 +76,20 @@ export function AuditDetailPage() {
       observation,
     }: {
       assetId: string;
-      observation: 'present' | 'missing' | 'moved';
+      observation: 'present' | 'missing' | 'moved' | 'extra';
     }) => api.post(`/workspaces/${workspaceId}/audits/${auditId}/verify`, { assetId, observation }),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: ['audit', workspaceId, auditId] });
       void queryClient.invalidateQueries({ queryKey: ['audits', workspaceId] });
+      if (variables.observation === 'extra') {
+        toast({
+          title: 'Recorded as extra sighting',
+          description: 'This asset was not in the audit scope.',
+          variant: 'success',
+        });
+      } else if (variables.observation === 'present') {
+        toast({ title: 'Marked present', variant: 'success' });
+      }
     },
     onError: (error) =>
       toast({
@@ -85,6 +98,27 @@ export function AuditDetailPage() {
         variant: 'warning',
       }),
   });
+
+  const handleScannedAsset = (target: AssetQrTarget) => {
+    const items = auditQuery.data?.items ?? [];
+    const inScope = items.some((item) => item.assetId === target.assetId);
+    verify.mutate({ assetId: target.assetId, observation: inScope ? 'present' : 'extra' });
+  };
+
+  const submitScanCode = (event: { preventDefault: () => void }) => {
+    event.preventDefault();
+    const target = parseAssetQr(scanCode.trim(), window.location.origin);
+    if (!target) {
+      toast({
+        title: 'Code not recognized',
+        description: 'Paste a full AssetNest QR code or the asset UUID from the label.',
+        variant: 'warning',
+      });
+      return;
+    }
+    setScanCode('');
+    handleScannedAsset(target);
+  };
 
   const close = useMutation({
     mutationFn: () => api.post(`/workspaces/${workspaceId}/audits/${auditId}/close`, {}),
@@ -212,6 +246,45 @@ export function AuditDetailPage() {
               </div>
             </CardContent>
           </Card>
+
+          {isOpen && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <ScanSearch aria-hidden="true" className="h-4 w-4" />
+                  Scan to verify
+                </CardTitle>
+                <CardDescription>
+                  Scan a label (or paste its code) to mark the asset present. Assets outside this audit scope
+                  are recorded as extra sightings.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap items-center gap-2">
+                <AssetQrScanner key={workspaceId} onScan={handleScannedAsset} />
+                <form
+                  onSubmit={submitScanCode}
+                  className="flex min-w-0 flex-1 items-center gap-2"
+                  role="search"
+                >
+                  <Input
+                    value={scanCode}
+                    onChange={(event) => setScanCode(event.target.value)}
+                    placeholder="Paste asset code…"
+                    aria-label="Paste asset code to verify in this audit"
+                    className="h-10 min-w-0 font-mono text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    size="sm"
+                    disabled={scanCode.trim() === '' || verify.isPending}
+                  >
+                    Verify
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          )}
 
           <Card>
             <CardHeader>

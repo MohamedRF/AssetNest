@@ -17,6 +17,7 @@ import { AppModule } from '../app.module.js';
 import { configureApp } from '../bootstrap.js';
 import { APP_CONFIG, DATABASE } from '../common/tokens.js';
 import { SESSION_COOKIE } from '../auth/auth.constants.js';
+import { ScheduledExportsService } from './scheduled-exports.service.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const migrationsFolder = resolve(here, '../../../../packages/db/migrations');
@@ -199,5 +200,75 @@ describe('exports (e2e)', () => {
       .set('x-csrf-token', memberCsrf)
       .send({ report: 'assets' });
     expect(res.status).toBe(403);
+  });
+
+  it('generates PDF reports with the right content type and bytes', async () => {
+    const create = await http()
+      .post(`/api/v1/workspaces/${workspaceId}/exports`)
+      .set('Cookie', owner.cookie)
+      .set('x-csrf-token', owner.csrfToken)
+      .send({ report: 'assets', format: 'pdf' });
+    expect(create.status).toBe(201);
+    expect(create.body.format).toBe('pdf');
+    expect(create.body.status).toBe('completed');
+
+    const download = await http()
+      .get(`/api/v1/workspaces/${workspaceId}/exports/${create.body.id}/download`)
+      .set('Cookie', owner.cookie)
+      .buffer(true);
+    expect(download.status).toBe(200);
+    expect(download.headers['content-type']).toContain('application/pdf');
+    expect(download.headers['content-disposition']).toContain('.pdf');
+    const bytes = download.body as Buffer;
+    expect(Buffer.isBuffer(bytes)).toBe(true);
+    expect(bytes.subarray(0, 4).toString('latin1')).toBe('%PDF');
+  });
+
+  it('runs scheduled exports on tick and records the generated export', async () => {
+    const schedule = await http()
+      .post(`/api/v1/workspaces/${workspaceId}/scheduled-exports`)
+      .set('Cookie', owner.cookie)
+      .set('x-csrf-token', owner.csrfToken)
+      .send({ report: 'assets', format: 'csv', cadence: 'daily', enabled: true });
+    expect(schedule.status).toBe(201);
+    const scheduleId = schedule.body.id as string;
+
+    const list = await http()
+      .get(`/api/v1/workspaces/${workspaceId}/scheduled-exports`)
+      .set('Cookie', owner.cookie);
+    expect(list.status).toBe(200);
+    expect(list.body.scheduledExports).toHaveLength(1);
+
+    // next_run_at is "now" at creation, so the next tick claims it.
+    const scheduler = app.get(ScheduledExportsService);
+    const tick = await scheduler.tick();
+    expect(tick.generated).toBe(1);
+
+    const after = await http()
+      .get(`/api/v1/workspaces/${workspaceId}/scheduled-exports`)
+      .set('Cookie', owner.cookie);
+    const row = (after.body.scheduledExports as Array<Record<string, unknown>>).find(
+      (entry) => entry['id'] === scheduleId,
+    );
+    expect(row?.['lastExportId']).toBeTruthy();
+    expect(row?.['lastRunAt']).toBeTruthy();
+    // The cadence advanced the next run into the future.
+    expect(new Date(row?.['nextRunAt'] as string).getTime()).toBeGreaterThan(Date.now());
+
+    // Pausing stops future ticks from claiming it.
+    const paused = await http()
+      .patch(`/api/v1/workspaces/${workspaceId}/scheduled-exports/${scheduleId}`)
+      .set('Cookie', owner.cookie)
+      .set('x-csrf-token', owner.csrfToken)
+      .send({ enabled: false });
+    expect(paused.status).toBe(200);
+    expect(paused.body.enabled).toBe(false);
+
+    const removed = await http()
+      .delete(`/api/v1/workspaces/${workspaceId}/scheduled-exports/${scheduleId}`)
+      .set('Cookie', owner.cookie)
+      .set('x-csrf-token', owner.csrfToken);
+    expect(removed.status).toBe(200);
+    expect(removed.body).toEqual({ ok: true });
   });
 });

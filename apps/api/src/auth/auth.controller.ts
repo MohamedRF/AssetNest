@@ -28,7 +28,17 @@ import { ZodValidationPipe } from '../common/validation/zod-validation.pipe.js';
 import { deriveCsrfToken } from '../common/csrf.js';
 import { SESSION_COOKIE } from './auth.constants.js';
 import { sessionCookieOptions, clearSessionCookieOptions } from './session-cookie.js';
-import { loginSchema, registerSchema, type LoginInput, type RegisterInput } from './dto.js';
+import {
+  forgotPasswordSchema,
+  loginSchema,
+  registerSchema,
+  resetPasswordSchema,
+  type ForgotPasswordInput,
+  type LoginInput,
+  type RegisterInput,
+  type ResetPasswordInput,
+} from './dto.js';
+import { Throttle } from './throttle.decorator.js';
 import { AuthService } from './auth.service.js';
 import { CurrentAuth, CurrentUser } from './current-user.decorator.js';
 import type { AuthContext } from './session-auth.guard.js';
@@ -60,6 +70,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ limit: 10, windowSec: 60, keyBy: 'ip' })
   @Post('register')
   @ApiOperation({ operationId: 'register', summary: 'Create the bootstrap account and sign in' })
   @ApiBody({ schema: openApiSchema(registerSchema, 'input') })
@@ -79,6 +90,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ limit: 30, windowSec: 60, keyBy: 'ipEmail' })
   @Post('login')
   @ApiOperation({ operationId: 'login', summary: 'Create a browser session' })
   @ApiBody({ schema: openApiSchema(loginSchema, 'input') })
@@ -95,6 +107,33 @@ export class AuthController {
     });
     this.setSessionCookie(res, result.sessionToken);
     return { user: result.user, workspaces: result.workspaces, csrfToken: result.csrfToken };
+  }
+
+  @Public()
+  @Throttle({ limit: 5, windowSec: 60, keyBy: 'ipEmail' })
+  @Post('forgot-password')
+  @ApiOperation({
+    operationId: 'forgotPassword',
+    summary: 'Request a password-reset email (always returns ok, whether or not the account exists)',
+  })
+  @ApiBody({ schema: openApiSchema(forgotPasswordSchema, 'input') })
+  @ApiOkResponse({ schema: okResponse })
+  @HttpCode(HttpStatus.OK)
+  async forgotPassword(@Body(new ZodValidationPipe(forgotPasswordSchema)) body: ForgotPasswordInput) {
+    await this.authService.requestPasswordReset(body);
+    return { ok: true };
+  }
+
+  @Public()
+  @Throttle({ limit: 10, windowSec: 60, keyBy: 'ip' })
+  @Post('reset-password')
+  @ApiOperation({ operationId: 'resetPassword', summary: 'Consume a reset token and set a new password' })
+  @ApiBody({ schema: openApiSchema(resetPasswordSchema, 'input') })
+  @ApiOkResponse({ schema: okResponse })
+  @HttpCode(HttpStatus.OK)
+  async resetPassword(@Body(new ZodValidationPipe(resetPasswordSchema)) body: ResetPasswordInput) {
+    await this.authService.resetPassword(body);
+    return { ok: true };
   }
 
   @Post('logout')

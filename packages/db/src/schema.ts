@@ -952,3 +952,164 @@ export const assetTransfers = pgTable(
   },
   (t) => [index('asset_transfers_workspace_asset_time_idx').on(t.workspaceId, t.assetId, t.movedAt)],
 );
+
+// ─── Post-0.1.0 improvements (migration 0026) ─────────────────────────────────
+
+export const passwordResetTokens = pgTable(
+  'password_reset_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    uniqueIndex('password_reset_tokens_hash_unique').on(t.tokenHash),
+    index('password_reset_tokens_user_idx').on(t.userId),
+  ],
+);
+
+/** Per-member in-app alert inbox (reminder producer + automation notify actions). */
+export const alerts = pgTable(
+  'alerts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    recipientId: uuid('recipient_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    resourceType: text('resource_type'),
+    resourceId: uuid('resource_id'),
+    dedupeKey: text('dedupe_key').notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    uniqueIndex('alerts_recipient_dedupe_unique').on(t.workspaceId, t.recipientId, t.dedupeKey),
+    index('alerts_workspace_recipient_idx').on(t.workspaceId, t.recipientId, t.createdAt),
+  ],
+);
+
+/** Owner-scoped saved asset-list filter sets. */
+export const savedViews = pgTable(
+  'saved_views',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    ownerId: uuid('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    queryJson: jsonb('query_json').notNull().default({}),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('saved_views_workspace_owner_name_unique').on(
+      t.workspaceId,
+      t.ownerId,
+      sql`lower(${t.name})`,
+    ),
+    index('saved_views_workspace_owner_idx').on(t.workspaceId, t.ownerId),
+  ],
+);
+
+/** Configurable automation: outbox trigger → condition → notify/webhook action. */
+export const automationRules = pgTable(
+  'automation_rules',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    triggerKind: text('trigger_kind').notNull(),
+    conditionJson: jsonb('condition_json').notNull().default({}),
+    actionKind: text('action_kind').notNull(), // 'notify' | 'webhook'
+    actionJson: jsonb('action_json').notNull().default({}),
+    enabled: boolean('enabled').notNull().default(true),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [index('automation_rules_workspace_enabled_idx').on(t.workspaceId, t.enabled)],
+);
+
+/** Recurring report generation (API-side scheduler claims due rows). */
+export const scheduledExports = pgTable(
+  'scheduled_exports',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    requestedBy: uuid('requested_by').references(() => users.id, { onDelete: 'set null' }),
+    report: text('report').notNull(), // 'assets' | 'warranties' | 'maintenance'
+    format: text('format').notNull().default('csv'), // 'csv' | 'pdf'
+    cadence: text('cadence').notNull(), // 'daily' | 'weekly' | 'monthly'
+    enabled: boolean('enabled').notNull().default(true),
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull(),
+    lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+    lastExportId: uuid('last_export_id').references(() => exports.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [
+    index('scheduled_exports_due_idx').on(t.nextRunAt),
+    index('scheduled_exports_workspace_idx').on(t.workspaceId),
+    check('scheduled_exports_format_check', sql`${t.format} IN ('csv', 'pdf')`),
+    check('scheduled_exports_cadence_check', sql`${t.cadence} IN ('daily', 'weekly', 'monthly')`),
+  ],
+);
+
+/** Collections/kits: named groupings of assets, optionally anchored to a container asset. */
+export const assetKits = pgTable(
+  'asset_kits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    containerAssetId: uuid('container_asset_id').references(() => assets.id, { onDelete: 'set null' }),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('asset_kits_workspace_name_unique').on(t.workspaceId, sql`lower(${t.name})`),
+    index('asset_kits_workspace_idx').on(t.workspaceId),
+  ],
+);
+
+export const assetKitItems = pgTable(
+  'asset_kit_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    kitId: uuid('kit_id')
+      .notNull()
+      .references(() => assetKits.id, { onDelete: 'cascade' }),
+    assetId: uuid('asset_id')
+      .notNull()
+      .references(() => assets.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull().default(1),
+    notes: text('notes'),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    uniqueIndex('asset_kit_items_kit_asset_unique').on(t.kitId, t.assetId),
+    index('asset_kit_items_workspace_kit_idx').on(t.workspaceId, t.kitId),
+    check('asset_kit_items_quantity_check', sql`${t.quantity} >= 1`),
+  ],
+);

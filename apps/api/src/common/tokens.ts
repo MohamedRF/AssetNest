@@ -4,3 +4,4 @@
  */
 export const APP_CONFIG = 'APP_CONFIG';
 export const DATABASE = 'DATABASE';
+export const OBJECT_STORAGE = 'OBJECT_STORAGE';

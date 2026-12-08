@@ -14,6 +14,11 @@ const boolFromString = z
   .default('false')
   .transform((v) => v === 'true');
 
+const boolDefaultTrue = z
+  .enum(['true', 'false'])
+  .default('true')
+  .transform((v) => v === 'true');
+
 const privateAiOrigins = z
   .string()
   .default('')
@@ -73,8 +78,24 @@ export const configSchema = z.object({
   SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().int().min(0).max(10080).default(120),
   SESSION_ABSOLUTE_TIMEOUT_HOURS: z.coerce.number().int().min(0).max(8760).default(12),
 
+  // Password reset + abuse controls (post-0.1.0 improvements).
+  PASSWORD_RESET_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(30),
+  RATE_LIMIT_ENABLED: boolDefaultTrue,
+  METRICS_ENABLED: boolFromString,
+  REMINDERS_ENABLED: boolDefaultTrue,
+  SCHEDULED_EXPORTS_ENABLED: boolDefaultTrue,
+
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_ROOT: z.string().min(1).default('./var/private-files'),
+  // S3-compatible storage (required when STORAGE_DRIVER=s3). Credentials fall
+  // back to the standard AWS chain (env/instance metadata) when unset.
+  S3_BUCKET: z.string().trim().min(1).optional(),
+  S3_REGION: z.string().trim().min(1).default('us-east-1'),
+  S3_ENDPOINT: z.url().optional(),
+  S3_FORCE_PATH_STYLE: boolFromString,
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  S3_PREFIX: z.string().default(''),
 
   MAIL_TRANSPORT: z.enum(['log', 'smtp']).default('log'),
   SMTP_HOST: z.string().optional(),
@@ -138,6 +159,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (config.MAIL_TRANSPORT === 'smtp' && (!config.SMTP_HOST || !config.SMTP_FROM)) {
     throw new ConfigError(['MAIL_TRANSPORT=smtp requires SMTP_HOST and SMTP_FROM to be set']);
   }
+  if (config.STORAGE_DRIVER === 's3' && !config.S3_BUCKET) {
+    throw new ConfigError(['STORAGE_DRIVER=s3 requires S3_BUCKET to be set']);
+  }
   if (config.NODE_ENV === 'production' && !config.PUBLIC_APP_URL.startsWith('https://')) {
     throw new ConfigError(['NODE_ENV=production requires PUBLIC_APP_URL to use https://']);
   }
@@ -196,6 +220,10 @@ export function publicConfig(config: AppConfig): Record<string, string | number 
     OIDC_ISSUER: config.OIDC_ISSUER ?? '',
     SESSION_IDLE_TIMEOUT_MINUTES: config.SESSION_IDLE_TIMEOUT_MINUTES,
     SESSION_ABSOLUTE_TIMEOUT_HOURS: config.SESSION_ABSOLUTE_TIMEOUT_HOURS,
+    RATE_LIMIT_ENABLED: config.RATE_LIMIT_ENABLED,
+    METRICS_ENABLED: config.METRICS_ENABLED,
+    REMINDERS_ENABLED: config.REMINDERS_ENABLED,
+    SCHEDULED_EXPORTS_ENABLED: config.SCHEDULED_EXPORTS_ENABLED,
     REDIS_CONFIGURED: Boolean(config.REDIS_URL),
   };
 }

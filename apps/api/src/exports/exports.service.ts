@@ -1,18 +1,17 @@
-import { createWriteStream } from 'node:fs';
-import { mkdir, stat, unlink } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { PassThrough, type Writable } from 'node:stream';
 import { HttpStatus, Inject, Injectable, HttpException } from '@nestjs/common';
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import PDFDocument from 'pdfkit';
 import { exports as exportsTable } from '@assetnest/db';
 import type { Database } from '@assetnest/db';
-import type { AppConfig } from '@assetnest/config';
 import { exportExpiryCutoff, isExportExpired } from '@assetnest/domain';
-import { APP_CONFIG, DATABASE } from '../common/tokens.js';
+import { DATABASE, OBJECT_STORAGE } from '../common/tokens.js';
 import { writeAuditLog } from '../common/audit.js';
 import { httpCode } from '../common/problem.js';
 import type { WorkspaceContext } from '../auth/workspace.guard.js';
 import { PoliciesService } from '../policies/policies.service.js';
-import type { ReportKind } from './dto.js';
+import type { ObjectStorage } from '../documents/storage.js';
+import type { ExportFormat, ReportKind } from './dto.js';
 
 const CHUNK_SIZE = 500;
 
@@ -47,21 +46,32 @@ function csvEscape(value: string | null | undefined, options: { numeric?: boolea
   return safe;
 }
 
+interface ReportCell {
+  value: string | null;
+  numeric?: boolean;
+}
+
+interface ReportChunk {
+  header: readonly string[] | null;
+  rows: ReadonlyArray<readonly ReportCell[]>;
+}
+
+const REPORT_TITLES: Record<ReportKind, string> = {
+  assets: 'Asset register',
+  warranties: 'Warranty coverage',
+  maintenance: 'Maintenance records',
+};
+
 @Injectable()
 export class ExportsService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage,
     private readonly policies: PoliciesService,
   ) {}
 
-  private resolveInsideRoot(objectKey: string): string {
-    const root = resolve(process.cwd(), this.config.STORAGE_ROOT, 'exports');
-    const target = resolve(join(root, objectKey));
-    if (!target.startsWith(root + sep)) {
-      throw new Error('storage containment violation');
-    }
-    return target;
+  private objectKeyFor(workspaceId: string, exportId: string, format: ExportFormat): string {
+    return `exports/${workspaceId}/${exportId}.${format}`;
   }
 
   async listAll(ctx: WorkspaceContext) {
@@ -91,7 +101,7 @@ export class ExportsService {
     return { exports: rows, policy };
   }
 
-  async generate(ctx: WorkspaceContext, actorId: string, report: ReportKind) {
+  async generate(ctx: WorkspaceContext, actorId: string, report: ReportKind, format: ExportFormat = 'csv') {
     const policy = await this.policies.getExportPolicy(ctx);
     if (!policy.enabled) {
       throw httpCode(
@@ -113,26 +123,32 @@ export class ExportsService {
     if (!exportRow) {
       throw httpCode(HttpStatus.INTERNAL_SERVER_ERROR, 'Could not create export', 'EXPORT_FAILED');
     }
-    const objectKey = `${exportRow.id}.csv`;
-    let target: string | null = null;
+    const objectKey = this.objectKeyFor(ctx.workspaceId, exportRow.id, format);
+    const pass = new PassThrough();
+    // The real error propagates via the writer/upload promises; without a
+    // permanent listener, destroying the stream on failure would emit an
+    // unhandled 'error' event and crash the process.
+    pass.on('error', () => undefined);
+    // Start the upload immediately so generation streams into storage without
+    // buffering the whole report in memory (chunked queries + pipe).
+    const putPromise = this.storage.putStream(
+      objectKey,
+      pass,
+      format === 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8',
+    );
+    // Avoid an unhandled rejection if generation aborts before we await below.
+    putPromise.catch(() => undefined);
     try {
-      await mkdir(resolve(process.cwd(), this.config.STORAGE_ROOT, 'exports'), { recursive: true });
-      target = this.resolveInsideRoot(objectKey);
-      const out = createWriteStream(target, { encoding: 'utf8' });
-      // Prevent an unhandled 'error' event from crashing the process; per-write
-      // and end() handlers below surface the failure to the awaiting caller.
-      out.on('error', () => undefined);
-      try {
-        await this.streamReport(out, ctx, report);
-        await new Promise<void>((res, rej) =>
-          out.end((error?: Error | null) => (error ? rej(error) : res())),
-        );
-      } catch (error) {
-        out.destroy();
-        throw error;
+      if (format === 'pdf') {
+        // doc.pipe(pass) ends the destination when the document finishes.
+        await this.writePdfReport(pass, ctx, report);
+      } else {
+        await this.writeCsvReport(pass, ctx, report);
+        pass.end();
       }
-      // The file is fully written and closed. Only now publish completion
-      // metadata, so the download endpoint never advertises a half-written file.
+      await putPromise;
+      // The object is fully written. Only now publish completion metadata, so
+      // the download endpoint never advertises a half-written file.
       await this.db
         .update(exportsTable)
         .set({ objectKey, status: 'completed' })
@@ -143,20 +159,19 @@ export class ExportsService {
         action: 'export.completed',
         resource: 'export',
         resourceId: exportRow.id,
-        metadata: { report },
+        metadata: { report, format },
       });
       return {
         id: exportRow.id,
         report,
+        format,
         status: 'completed',
         downloadUrl: `/api/v1/workspaces/${ctx.workspaceId}/exports/${exportRow.id}/download`,
       };
     } catch (error) {
-      // Clean up the partial file and mark the export failed; never leave an
-      // orphaned or half-written CSV that a later download could serve.
-      if (target) {
-        await unlink(target).catch(() => undefined);
-      }
+      pass.destroy(error instanceof Error ? error : undefined);
+      await putPromise.catch(() => undefined);
+      await this.storage.remove(objectKey).catch(() => undefined);
       await this.db.update(exportsTable).set({ status: 'failed' }).where(eq(exportsTable.id, exportRow.id));
       if (error instanceof HttpException) {
         throw error;
@@ -165,12 +180,9 @@ export class ExportsService {
     }
   }
 
-  private async streamReport(
-    out: NodeJS.WritableStream,
-    ctx: WorkspaceContext,
-    report: ReportKind,
-  ): Promise<void> {
-    const write = (line: string) =>
+  /** Backpressure-aware line writer shared by the CSV paths. */
+  private writer(out: Writable) {
+    return (line: string) =>
       new Promise<void>((resolvePromise, rejectPromise) => {
         const onError = (error: Error) => {
           out.removeListener('drain', onDrain);
@@ -188,12 +200,62 @@ export class ExportsService {
           out.once('drain', onDrain);
         }
       });
+  }
 
+  private async writeCsvReport(out: Writable, ctx: WorkspaceContext, report: ReportKind): Promise<void> {
+    const write = this.writer(out);
+    for await (const chunk of this.reportChunks(ctx, report)) {
+      if (chunk.header) {
+        await write(chunk.header.join(','));
+      }
+      for (const row of chunk.rows) {
+        await write(row.map((cell) => csvEscape(cell.value, { numeric: cell.numeric === true })).join(','));
+      }
+    }
+  }
+
+  private async writePdfReport(out: Writable, ctx: WorkspaceContext, report: ReportKind): Promise<void> {
+    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 36 });
+    doc.pipe(out);
+    doc.font('Helvetica-Bold').fontSize(16).text(`AssetNest — ${REPORT_TITLES[report]}`);
+    doc.moveDown(0.5).font('Helvetica').fontSize(9);
+    for await (const chunk of this.reportChunks(ctx, report)) {
+      if (chunk.header) {
+        doc.font('Helvetica-Bold').fontSize(9).text(chunk.header.join(' | '), { lineGap: 3 });
+        doc.font('Helvetica');
+      }
+      for (const row of chunk.rows) {
+        doc.fontSize(8).text(row.map((cell) => cell.value ?? '').join(' | '), { lineGap: 2 });
+      }
+    }
+    doc.end();
+    // Completion is signalled by the storage upload draining `out` (the caller
+    // awaits putPromise); pipe() ends `out` when the document finishes.
+  }
+
+  /**
+   * Chunked report rows (500 at a time — O(chunk) memory). The first chunk
+   * carries the header. Shared by the CSV and PDF writers so both formats
+   * always describe the same report.
+   */
+  private async *reportChunks(ctx: WorkspaceContext, report: ReportKind): AsyncGenerator<ReportChunk> {
     if (report === 'assets') {
-      await write(
-        'asset_tag,display_name,serial_number,status,condition,purchase_date,amount,currency,location_path,category_name,tags,created_at',
-      );
+      const header = [
+        'asset_tag',
+        'display_name',
+        'serial_number',
+        'status',
+        'condition',
+        'purchase_date',
+        'amount',
+        'currency',
+        'location_path',
+        'category_name',
+        'tags',
+        'created_at',
+      ];
       let offset = 0;
+      let first = true;
       for (;;) {
         const rows = await this.db.execute<{
           asset_tag: string;
@@ -210,7 +272,7 @@ export class ExportsService {
           created_at: Date;
         }>(
           sql`select a.asset_tag, a.display_name, a.serial_number, a.status, a.condition,
-                     a.purchased_at as purchase_date, a.amount::text as amount, a.currency,
+                     a.purchased_at::text as purchase_date, a.amount::text as amount, a.currency,
                      l.path as location_path, c.name as category_name,
                      coalesce((select string_agg(t.tag, ';' order by t.tag) from asset_tags t where t.asset_id = a.id), '') as tags,
                      a.created_at
@@ -221,25 +283,28 @@ export class ExportsService {
               order by a.asset_tag
               limit ${CHUNK_SIZE} offset ${offset}`,
         );
-        if (rows.rows.length === 0) break;
-        for (const row of rows.rows) {
-          await write(
-            [
-              csvEscape(row.asset_tag),
-              csvEscape(row.display_name),
-              csvEscape(row.serial_number),
-              csvEscape(row.status),
-              csvEscape(row.condition),
-              csvEscape(row.purchase_date),
-              csvEscape(row.amount, { numeric: true }),
-              csvEscape(row.currency),
-              csvEscape(row.location_path),
-              csvEscape(row.category_name),
-              csvEscape(row.tags),
-              csvEscape(String(row.created_at)),
-            ].join(','),
-          );
+        if (rows.rows.length === 0) {
+          if (first) yield { header, rows: [] };
+          break;
         }
+        yield {
+          header: first ? header : null,
+          rows: rows.rows.map((row) => [
+            { value: row.asset_tag },
+            { value: row.display_name },
+            { value: row.serial_number },
+            { value: row.status },
+            { value: row.condition },
+            { value: row.purchase_date },
+            { value: row.amount, numeric: true },
+            { value: row.currency },
+            { value: row.location_path },
+            { value: row.category_name },
+            { value: row.tags },
+            { value: String(row.created_at) },
+          ]),
+        };
+        first = false;
         offset += CHUNK_SIZE;
         if (rows.rows.length < CHUNK_SIZE) break;
       }
@@ -247,8 +312,9 @@ export class ExportsService {
     }
 
     if (report === 'warranties') {
-      await write('asset_tag,asset_name,provider,starts_on,expires_on,status,details');
+      const header = ['asset_tag', 'asset_name', 'provider', 'starts_on', 'expires_on', 'status', 'details'];
       let offset = 0;
+      let first = true;
       for (;;) {
         const rows = await this.db.execute<{
           asset_tag: string;
@@ -266,22 +332,24 @@ export class ExportsService {
               order by w.expires_on
               limit ${CHUNK_SIZE} offset ${offset}`,
         );
-        if (rows.rows.length === 0) break;
-        const today = new Date().toISOString().slice(0, 10);
-        for (const row of rows.rows) {
-          const status = row.expires_on < today ? 'expired' : 'active';
-          await write(
-            [
-              csvEscape(row.asset_tag),
-              csvEscape(row.asset_name),
-              csvEscape(row.provider),
-              csvEscape(row.starts_on),
-              csvEscape(row.expires_on),
-              status,
-              csvEscape(row.details),
-            ].join(','),
-          );
+        if (rows.rows.length === 0) {
+          if (first) yield { header, rows: [] };
+          break;
         }
+        const today = new Date().toISOString().slice(0, 10);
+        yield {
+          header: first ? header : null,
+          rows: rows.rows.map((row) => [
+            { value: row.asset_tag },
+            { value: row.asset_name },
+            { value: row.provider },
+            { value: row.starts_on },
+            { value: row.expires_on },
+            { value: row.expires_on < today ? 'expired' : 'active' },
+            { value: row.details },
+          ]),
+        };
+        first = false;
         offset += CHUNK_SIZE;
         if (rows.rows.length < CHUNK_SIZE) break;
       }
@@ -289,8 +357,9 @@ export class ExportsService {
     }
 
     // maintenance
-    await write('asset_tag,asset_name,performed_at,vendor,cost,currency,notes');
+    const header = ['asset_tag', 'asset_name', 'performed_at', 'vendor', 'cost', 'currency', 'notes'];
     let offset = 0;
+    let first = true;
     for (;;) {
       const rows = await this.db.execute<{
         asset_tag: string;
@@ -310,20 +379,23 @@ export class ExportsService {
             order by r.performed_at desc
             limit ${CHUNK_SIZE} offset ${offset}`,
       );
-      if (rows.rows.length === 0) break;
-      for (const row of rows.rows) {
-        await write(
-          [
-            csvEscape(row.asset_tag),
-            csvEscape(row.asset_name),
-            csvEscape(row.performed_at),
-            csvEscape(row.vendor),
-            csvEscape(row.cost, { numeric: true }),
-            csvEscape(row.currency),
-            csvEscape(row.notes),
-          ].join(','),
-        );
+      if (rows.rows.length === 0) {
+        if (first) yield { header, rows: [] };
+        break;
       }
+      yield {
+        header: first ? header : null,
+        rows: rows.rows.map((row) => [
+          { value: row.asset_tag },
+          { value: row.asset_name },
+          { value: row.performed_at },
+          { value: row.vendor },
+          { value: row.cost, numeric: true },
+          { value: row.currency },
+          { value: row.notes },
+        ]),
+      };
+      first = false;
       offset += CHUNK_SIZE;
       if (rows.rows.length < CHUNK_SIZE) break;
     }
@@ -354,12 +426,17 @@ export class ExportsService {
     if (isExportExpired(row.createdAt, policy)) {
       throw httpCode(HttpStatus.GONE, 'Export file is missing (may have expired)', 'EXPORT_EXPIRED');
     }
-    const filePath = this.resolveInsideRoot(row.objectKey);
+    const info = await this.storage.stat(row.objectKey).catch(() => null);
+    if (!info) {
+      throw httpCode(HttpStatus.GONE, 'Export file is missing (may have expired)', 'EXPORT_EXPIRED');
+    }
+    const format: ExportFormat = row.objectKey.endsWith('.pdf') ? 'pdf' : 'csv';
+    let stream: Awaited<ReturnType<ObjectStorage['getStream']>>;
     try {
-      const info = await stat(filePath);
-      return { row, filePath, size: info.size };
+      stream = await this.storage.getStream(row.objectKey);
     } catch {
       throw httpCode(HttpStatus.GONE, 'Export file is missing (may have expired)', 'EXPORT_EXPIRED');
     }
+    return { row, stream, size: info.size, format };
   }
 }

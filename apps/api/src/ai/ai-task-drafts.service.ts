@@ -687,7 +687,7 @@ export class AiTaskDraftsService {
     if (file.size > maxBytes) throw tooLarge();
     const pieces: Buffer[] = [];
     let size = 0;
-    for await (const chunk of this.documents.downloadStream(file.objectKey)) {
+    for await (const chunk of await this.documents.downloadStream(file.objectKey)) {
       const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
       size += piece.length;
       if (size > maxBytes) throw tooLarge();
